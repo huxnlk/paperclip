@@ -1111,11 +1111,10 @@ Both providers rotate the refresh token when they refresh, and a rotated token
 stops working:
 
 - Codex saves the new refresh token that a refresh returns. A rotated token is
-  refused with `refresh_token_reused`, and the user must sign in again. Codex
-  refreshes when `last_refresh` is older than about eight days, or after a
-  request is refused. OpenAI's guidance is one `auth.json` per runner or per
-  serialized job stream, and never one file shared across concurrent jobs or
-  machines ([Codex CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth)).
+  refused with `refresh_token_reused`, and the user must sign in again
+  ([Codex CI/CD authentication](https://learn.chatgpt.com/docs/auth/ci-cd-auth)).
+  Codex refreshes when `last_refresh` is older than about eight days, or after
+  a request is refused.
 - Grok Build expects xAI's identity provider to accept a rotated refresh token
   for about a minute at most, then to refuse it (`invalid_grant`). Presenting a
   rotated token can also make the identity provider revoke the newer token that
@@ -1125,9 +1124,14 @@ Each provider coordinates its own processes through its home: Codex re-reads
 `auth.json` before it refreshes after a refused request, and Grok Build
 serializes refreshes with `auth.json.lock`. Each session's provider runs in its
 own isolated home, so that coordination never reaches the host file or another
-session. Runner does not lock the host file either. Run at most one session at
-a time for each account and host file, or give concurrent sessions separate
-accounts.
+session, and Runner does not lock the host file either.
+
+Every copy of one sign-in holds the same refresh token, whichever host file or
+session it is in. When two copies refresh separately, the later refresh
+presents a token the earlier one already rotated. The provider can refuse it,
+which fails the command or turn that refreshed. It can also revoke the
+sign-in, and the user then signs in again. Sessions on separate sign-ins do not
+affect each other.
 
 ## Preconfigured home
 
