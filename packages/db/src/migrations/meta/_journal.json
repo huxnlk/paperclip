@@ -3571,6 +3571,13 @@
       "when": 1796071038991,
       "tag": "0511_pale_kronos",
       "breakpoints": true
+    },
+    {
+      "idx": 512,
+      "version": "7",
+      "when": 1796072868844,
+      "tag": "0512_stormy_the_hood",
+      "breakpoints": true
     }
   ]
 }
