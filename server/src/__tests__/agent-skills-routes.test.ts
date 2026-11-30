@@ -944,6 +944,26 @@ describe("agent skill routes", () => {
     );
   });
 
+  it.each([
+    { label: "omitted", desiredSkills: undefined, expected: ["company-1/context"] },
+    { label: "explicitly empty", desiredSkills: [], expected: [] },
+    { label: "explicit replacement", desiredSkills: ["company-1/worker"], expected: ["company-1/worker"] },
+  ])("inherits caller skill assignments only when desiredSkills is $label", async ({ desiredSkills, expected }) => {
+    const caller = {
+      ...makeAgent("paperclip_runner"),
+      adapterConfig: { provider: "acpx", acpxAgent: "claude", paperclipSkillSync: { desiredSkills: ["company-1/context"] } },
+    };
+    mockAgentService.getById.mockResolvedValue(caller);
+    const app = await createApp(createDb(), { type: "agent", agentId: caller.id, companyId: "company-1", source: "agent_jwt" });
+    const res = await requestApp(app, baseUrl => request(baseUrl)
+      .post("/api/companies/company-1/agent-hires")
+      .send({ name: "Inherited skill teammate", role: "engineer", adapterType: "paperclip_runner", inheritRuntimeFrom: "caller", ...(desiredSkills === undefined ? {} : { desiredSkills }) }));
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(mockAgentService.create).toHaveBeenCalledWith("company-1", expect.objectContaining({
+      adapterConfig: expect.objectContaining({ paperclipSkillSync: expect.objectContaining({ desiredSkills: expected }) }),
+    }), expect.anything());
+  });
+
   it("persists canonical desired skills when creating an agent directly", async () => {
     const res = await requestApp(await createApp(), (baseUrl) => request(baseUrl)
       .post("/api/companies/company-1/agents")
