@@ -4515,6 +4515,7 @@ export function agentRoutes(
     assertNoAgentProcessAdapterMutation(req, hireInput.adapterType ?? "process", Object.keys(requestedHireConfig).length > 0);
     assertExternalInstructionsAdmin(req, { id: hiredAgentId, companyId, name: hireInput.name, adapterConfig: requestedHireConfig });
 
+    let inheritedDesiredSkills: AgentDesiredSkillEntry[] | undefined;
     if (inheritRuntimeFrom === "caller") {
       if (req.actor.type !== "agent" || !req.actor.agentId) {
         throw forbidden("Only an agent can inherit native runtime settings from the caller");
@@ -4536,6 +4537,10 @@ export function agentRoutes(
       }
       hireInput.adapterConfig = inheritNativeRunnerAdapterConfig(caller.adapterConfig);
       hireInput.defaultEnvironmentId = caller.defaultEnvironmentId ?? null;
+      const callerSkillPreference = readPaperclipSkillSyncPreference(caller.adapterConfig as Record<string, unknown>);
+      if (requestedDesiredSkills === undefined && callerSkillPreference.explicit) {
+        inheritedDesiredSkills = callerSkillPreference.desiredSkillEntries;
+      }
     }
     if (inheritRuntimeFrom === "caller" && hireRunner !== undefined) throw unprocessable("inheritRuntimeFrom=caller cannot be combined with runner");
     let configurationWarnings: AgentConfigurationWarning[] = [];
@@ -4583,7 +4588,7 @@ export function agentRoutes(
       hireInput.adapterType,
       requestedAdapterConfig,
       withDefaultRoleSkillSelections(
-        normalizeDesiredSkillSelections(Array.isArray(requestedDesiredSkills) ? requestedDesiredSkills : undefined),
+        normalizeDesiredSkillSelections(Array.isArray(requestedDesiredSkills) ? requestedDesiredSkills : inheritedDesiredSkills),
         defaultRoleSkillSelections(
           hireInput.role,
           hireInput.adapterType,
