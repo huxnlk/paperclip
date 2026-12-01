@@ -540,12 +540,12 @@ describe("parseSetupTokenCredential", () => {
     expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
   });
 
-  it("returns null for duplicate anchors in a bare carriage-return record", () => {
-    // Canonicalization keeps the duplicate-anchor guard closed. Two success
-    // blocks joined by a bare carriage return still fail closed.
+  it("returns the token when a redraw repeats the same record in a bare carriage-return stream", () => {
+    // Claude Code 2.1.3xx redraws the frame, so the same success record can
+    // appear more than one time. Identical records yield the one token.
     const one = successScreenJoined([FULL_TOKEN], "\r");
     const text = `${one}\r${one}`;
-    expect(parseSetupTokenCredential(text)).toBeNull();
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
   });
 
   it("returns null for junk between the anchors in a bare carriage-return record", () => {
@@ -644,8 +644,41 @@ describe("parseSetupTokenCredential", () => {
     expect(parseSetupTokenCredential(text)).toBeNull();
   });
 
-  it("returns null for a duplicate success block", () => {
+  it("returns the token for a repeated identical success block", () => {
     const text = `${successScreen([FULL_TOKEN])}\n${successScreen([FULL_TOKEN])}`;
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
+  it("returns null when two success blocks carry different tokens", () => {
+    const other = `${TOKEN_FRAGMENT_A}9999ZZZZYYYY_XXXX-WWWW`;
+    const text = `${successScreen([FULL_TOKEN])}\n${successScreen([other])}`;
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("reads the token when the validity phrase is not '1 year'", () => {
+    // Claude Code 2.1.3xx computes the phrase from the token expiry.
+    for (const phrase of ["364 days", "365 days", "less than a day"]) {
+      const text = successScreen([FULL_TOKEN]).replace("valid for 1 year", `valid for ${phrase}`);
+      expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+    }
+  });
+
+  it("returns null for a validity phrase with punctuation or markup", () => {
+    const text = successScreen([FULL_TOKEN]).replace("valid for 1 year", "valid for <b>1</b> year");
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("reads the token through a spinner redraw that moves the cursor up and erases lines", () => {
+    // Ink redraws a frame with cursor-up and erase-line sequences and no line
+    // feed. A spinner frame before the success screen must not glue onto it.
+    const erase = "\x1b[2K\x1b[1A\x1b[2K\x1b[G";
+    const spinner = "\u273B Creating token\u2026";
+    const text = `${spinner}${erase}${spinner}${erase}${successScreen([TOKEN_FRAGMENT_A, TOKEN_FRAGMENT_B])}`;
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
+  it("returns null when a non-blank line follows the token inside the record", () => {
+    const text = successScreen([TOKEN_FRAGMENT_A, "", "trailing-word", ""]);
     expect(parseSetupTokenCredential(text)).toBeNull();
   });
 

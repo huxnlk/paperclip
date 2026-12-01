@@ -434,9 +434,16 @@ export function parseSetupTokenPrompt(text: string): SetupTokenPrompt | null {
 // prints a token that starts with this exact prefix. The opaque tail follows.
 export const SETUP_TOKEN_PREFIX = "sk-ant-oat01-";
 
-// The line that introduces the token. The success screen prints this exact line
-// right before the token block. The token parser binds the token to this anchor.
+// The line that introduces the token. Claude Code 2.1.205 printed this exact
+// line. Claude Code 2.1.3xx computes the "valid for" wording from the token's
+// real expiry, so the parser accepts the canonical line and any short validity
+// phrase in the same position (see {@link SETUP_TOKEN_BEFORE_ANCHOR_RE}).
 export const SETUP_TOKEN_BEFORE_ANCHOR = "Your OAuth token (valid for 1 year):";
+
+// The before-anchor line with any short validity phrase, after whitespace is
+// collapsed. The phrase is letters, digits and spaces only (for example
+// "1 year", "364 days", "less than a day").
+const SETUP_TOKEN_BEFORE_ANCHOR_RE = /^Your OAuth token \(valid for [A-Za-z0-9 ]{1,32}\):$/;
 
 // The line that follows the token. The success screen prints this exact line
 // right after the token block. The token parser binds the token to this anchor.
@@ -455,71 +462,89 @@ const TOKEN_FRAGMENT_RE = /^[A-Za-z0-9_-]+$/;
 // opaque tail is far longer than this floor.
 const FULL_TOKEN_RE = /^sk-ant-oat01-[A-Za-z0-9_-]{20,}$/;
 
+// Vertical cursor moves and erase sequences. The Ink renderer of Claude Code
+// 2.1.3xx redraws the whole frame (spinner included) by moving the cursor up and
+// erasing lines, with no line feed. The token parser maps each of these to a
+// line break before it removes the other control sequences, so a redrawn line
+// never glues onto the previous frame's text.
+// eslint-disable-next-line no-control-regex
+const CSI_VERTICAL_OR_ERASE_RE = /\x1b\[[0-9;]*[ABEFJK]/g;
+
+function collapse(line: string): string {
+  return line.replace(/\s+/g, " ").trim();
+}
+
 /**
- * Returns the index of the one line that equals `anchor` after a trim. Returns
- * null when no line matches. Returns null when more than one line matches, so a
- * duplicate success block fails closed.
+ * Reads the token that starts on the first line after `from` that begins with
+ * {@link SETUP_TOKEN_PREFIX} and ends before `to`. It joins that line with the
+ * directly following non-blank fragment lines (the terminal hard-wraps the
+ * token), and stops at the first blank or non-fragment line. Lines before the
+ * token (spinner or status redraws) are skipped; only blank lines may follow it.
+ * Returns null when no such line exists, a non-blank line follows the token, or
+ * the joined value does not match the full token shape.
  */
-function singleAnchorIndex(lines: string[], anchor: string): number | null {
-  let found: number | null = null;
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].trim() !== anchor) continue;
-    if (found !== null) return null;
-    found = i;
+function tokenBetween(lines: string[], from: number, to: number): string | null {
+  for (let i = from + 1; i < to; i += 1) {
+    const first = lines[i];
+    if (!first.startsWith(SETUP_TOKEN_PREFIX)) continue;
+    if (!TOKEN_FRAGMENT_RE.test(first)) return null;
+    const fragments = [first];
+    let j = i + 1;
+    for (; j < to; j += 1) {
+      const next = lines[j];
+      if (next.length === 0 || !TOKEN_FRAGMENT_RE.test(next)) break;
+      fragments.push(next);
+    }
+    // Only blank lines may sit between the token and the after-anchor. Any other
+    // line could be a split token with a stray line in it, so the record fails.
+    for (; j < to; j += 1) if (lines[j].length !== 0) return null;
+    const token = fragments.join("");
+    return FULL_TOKEN_RE.test(token) ? token : null;
   }
-  return found;
+  return null;
 }
 
 /**
  * Parses the Claude `setup-token` success screen and returns the minted OAuth
  * token, or null. The parser removes the terminal control sequences first, then
- * binds the token to the exact success record. It requires the before-anchor
- * line {@link SETUP_TOKEN_BEFORE_ANCHOR} and the after-anchor line
- * {@link SETUP_TOKEN_AFTER_ANCHOR}, in that order, exactly one time each. It
- * reads only the lines between the two anchors. It de-wraps the token: it joins
- * the fragment lines with no separator, the same way the terminal split one
- * token across the physical lines. It validates the joined value against the
- * token shape.
+ * binds the token to a success record: a before-anchor line, the token, and the
+ * after-anchor line {@link SETUP_TOKEN_AFTER_ANCHOR}, in that order. It de-wraps
+ * the token across the physical terminal lines and validates the full token
+ * shape.
  *
- * The parser fails closed for any other input. It returns null for a
- * token-shaped value outside the two anchors (before submit, in retry or error
- * text, or after a cancellation), a duplicate success block, an anchor out of
- * order, a missing anchor, extra text on a token line, a stray prose line
- * between the anchors, a wrong prefix, and a value that does not match the token
- * shape. It never logs any input byte and never puts any input byte into a
- * thrown error. The parser is a pure function.
+ * Claude Code 2.1.3xx redraws the screen while it animates a spinner, so the
+ * captured stream can hold the success record more than one time and can hold
+ * spinner or status lines around it. The parser reads every complete record and
+ * accepts the token only when every record yields the same one token. It returns
+ * null for a missing anchor, anchors out of order, a token-shaped value outside a
+ * record, a record with no valid token, and two records with different tokens.
+ * It never logs any input byte and never puts any input byte into a thrown
+ * error. The parser is a pure function.
  */
 export function parseSetupTokenCredential(text: string): string | null {
   if (typeof text !== "string" || text.length === 0) return null;
-  const clean = stripTerminalControls(text);
-  // Canonicalize the record delimiter. The real terminal redraw joins the
-  // before-anchor line, the token, and the after-anchor line with a bare
-  // carriage return, or a CRLF pair, instead of a line feed. Map each CRLF and
-  // each bare carriage return to one line feed, so each anchor line and each
-  // token fragment lands on its own line. This step changes the record
-  // delimiter only. It cannot add a token byte, and the interval validation
-  // below still rejects partial, extra, or prose data.
-  const normalized = clean.replace(/\r\n|\r/g, "\n");
-  const lines = normalized.split("\n");
+  const clean = stripTerminalControls(text.replace(CSI_VERTICAL_OR_ERASE_RE, "\n"));
+  // Canonicalize the record delimiter: map each CRLF and each bare carriage
+  // return to one line feed, so each anchor line and each token fragment lands
+  // on its own line.
+  const lines = clean.replace(/\r\n|\r/g, "\n").split("\n").map(collapse);
 
-  const beforeIndex = singleAnchorIndex(lines, SETUP_TOKEN_BEFORE_ANCHOR);
-  const afterIndex = singleAnchorIndex(lines, SETUP_TOKEN_AFTER_ANCHOR);
-  if (beforeIndex === null || afterIndex === null) return null;
-  if (afterIndex <= beforeIndex) return null;
-
-  // Read only the non-blank lines strictly between the two anchors. Each line
-  // must be one token fragment. A stray prose line, or extra text on a token
-  // line, fails the fragment test and the parser returns null.
-  const fragments: string[] = [];
-  for (let i = beforeIndex + 1; i < afterIndex; i += 1) {
-    const trimmed = lines[i].trim();
-    if (trimmed.length === 0) continue;
-    if (!TOKEN_FRAGMENT_RE.test(trimmed)) return null;
-    fragments.push(trimmed);
+  const tokens = new Set<string>();
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!SETUP_TOKEN_BEFORE_ANCHOR_RE.test(lines[i])) continue;
+    let after = -1;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (SETUP_TOKEN_BEFORE_ANCHOR_RE.test(lines[j])) break;
+      if (lines[j] === SETUP_TOKEN_AFTER_ANCHOR) {
+        after = j;
+        break;
+      }
+    }
+    if (after < 0) continue;
+    const token = tokenBetween(lines, i, after);
+    if (!token) return null;
+    tokens.add(token);
   }
-  if (fragments.length === 0) return null;
-
-  const token = fragments.join("");
-  if (!FULL_TOKEN_RE.test(token)) return null;
-  return token;
+  if (tokens.size !== 1) return null;
+  return [...tokens][0];
 }
