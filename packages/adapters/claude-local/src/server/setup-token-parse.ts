@@ -483,6 +483,23 @@ function collapse(line: string): string {
  * Returns null when no such line exists, a non-blank line follows the token, or
  * the joined value does not match the full token shape.
  */
+/**
+ * Returns true when `fragments` have the shape of one value hard-wrapped by the
+ * terminal: every line but the last has the same length (the terminal width) and
+ * the last is no longer. No continuation line may hold the token prefix. This
+ * stops a following one-word line, or a second token, from being glued onto a
+ * wrapped token. Residual: a token that fits on one line followed directly (no
+ * blank line) by a one-word line still joins; the 2.1.3xx layout always puts a
+ * blank line after the token, and the full-shape check still applies.
+ */
+function isTerminalWrap(fragments: string[]): boolean {
+  if (fragments.slice(1).some((f) => f.includes("sk-ant-"))) return false;
+  if (fragments.length < 2) return true;
+  const width = fragments[0].length;
+  const middle = fragments.slice(0, -1).every((f) => f.length === width);
+  return middle && fragments[fragments.length - 1].length <= width;
+}
+
 function tokenBetween(lines: string[], from: number, to: number): string | null {
   for (let i = from + 1; i < to; i += 1) {
     const first = lines[i];
@@ -498,6 +515,7 @@ function tokenBetween(lines: string[], from: number, to: number): string | null 
     // Only blank lines may sit between the token and the after-anchor. Any other
     // line could be a split token with a stray line in it, so the record fails.
     for (; j < to; j += 1) if (lines[j].length !== 0) return null;
+    if (!isTerminalWrap(fragments)) return null;
     const token = fragments.join("");
     return FULL_TOKEN_RE.test(token) ? token : null;
   }
@@ -515,9 +533,10 @@ function tokenBetween(lines: string[], from: number, to: number): string | null 
  * Claude Code 2.1.3xx redraws the screen while it animates a spinner, so the
  * captured stream can hold the success record more than one time and can hold
  * spinner or status lines around it. The parser reads every complete record and
- * accepts the token only when every record yields the same one token. It returns
- * null for a missing anchor, anchors out of order, a token-shaped value outside a
- * record, a record with no valid token, and two records with different tokens.
+ * accepts the token only when every record that holds a valid token yields the
+ * same one token; a record with no valid token is skipped. It returns null for a
+ * missing anchor, anchors out of order, a token-shaped value outside a record, no
+ * record with a valid token, and two records with different tokens.
  * It never logs any input byte and never puts any input byte into a thrown
  * error. The parser is a pure function.
  */
@@ -541,8 +560,11 @@ export function parseSetupTokenCredential(text: string): string | null {
       }
     }
     if (after < 0) continue;
+    // A record with no valid token (for example a frame caught mid-redraw) is
+    // skipped, so a later good record can still bind. Two different tokens fail
+    // below.
     const token = tokenBetween(lines, i, after);
-    if (!token) return null;
+    if (!token) continue;
     tokens.add(token);
   }
   if (tokens.size !== 1) return null;

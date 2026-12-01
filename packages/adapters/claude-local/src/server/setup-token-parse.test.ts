@@ -677,6 +677,24 @@ describe("parseSetupTokenCredential", () => {
     expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
   });
 
+  it("returns null when a one-word line is glued directly after a wrapped token", () => {
+    // Review finding: a fragment-shaped word right after the token must not join.
+    const text = successScreen([TOKEN_FRAGMENT_A, TOKEN_FRAGMENT_B, "Copied"]);
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("returns null when two token lines sit next to each other", () => {
+    const text = successScreen([FULL_TOKEN, FULL_TOKEN]);
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("skips a record with no valid token and binds a later good record", () => {
+    // Review finding: a frame caught mid-redraw must not block the good record.
+    const bad = successScreen(["sk-ant-oat01-short"]);
+    const text = `${bad}\n${successScreen([FULL_TOKEN])}`;
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
   it("returns null when a non-blank line follows the token inside the record", () => {
     const text = successScreen([TOKEN_FRAGMENT_A, "", "trailing-word", ""]);
     expect(parseSetupTokenCredential(text)).toBeNull();
