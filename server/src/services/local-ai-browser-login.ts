@@ -6,6 +6,7 @@ import { runSetupTokenLogin } from "@paperclipai/adapter-claude-local/server";
 import { runDeviceLogin } from "@paperclipai/adapter-codex-local/server";
 import { ensureCommandResolvable, resolveCommandForLogs } from "@paperclipai/adapter-utils/server-utils";
 import { resolveCodexCommand, startAntigravityBrowserLogin } from "../vendor/paperclip-runner/index.js";
+import { logger } from "../middleware/logger.js";
 
 export type LocalBrowserLoginState = {
   authorizationUrl?: string;
@@ -104,6 +105,9 @@ export function startLocalBrowserLogin(provider: "anthropic" | "openai" | "googl
     state.submitCode = (code) => { deliverCode?.(code); deliverCode = undefined; };
     void runSetupTokenLogin(driver, {
       timeoutMs: 300_000, signal: controller.signal,
+      // The runner emits only fixed, non-secret status lines. Logging them shows
+      // which step a failed sign-in stopped at (prompt, code, exit, token).
+      log: (line) => logger.info({ provider: "anthropic" }, line),
       onPrompt: (prompt) => { state.authorizationUrl = prompt.url; },
       provideCode: (signal) => new Promise<string>((resolve, reject) => {
         const abort = () => reject(new Error("Local sign-in cancelled"));
@@ -120,8 +124,16 @@ export function startLocalBrowserLogin(provider: "anthropic" | "openai" | "googl
           await file.close();
         }
       },
-    }).then((result) => { state.outcome = result.outcome === "success" ? "success" : "failure"; })
-      .catch(() => { state.outcome = "failure"; });
+    }).then((result) => {
+      state.outcome = result.outcome === "success" ? "success" : "failure";
+      // Non-secret summary of where the run ended: no URL, code or token.
+      logger.info({
+        provider: "anthropic", outcome: result.outcome, exitCode: result.exitCode,
+        promptSurfaced: result.promptSurfaced, codeSubmitted: result.codeSubmitted,
+        credentialDelivered: result.credentialDelivered,
+      }, "Local Claude sign-in finished");
+    })
+      .catch(() => { state.outcome = "failure"; logger.warn({ provider: "anthropic" }, "Local Claude sign-in runner errored"); });
   } else {
     void runDeviceLogin(driver, {
       timeoutMs: 300_000, signal: controller.signal,

@@ -11,6 +11,7 @@ import {
   SETUP_TOKEN_REDIRECT_URI,
   SETUP_TOKEN_URL_QUERY_KEYS,
   parseSetupTokenCredential,
+  describeSetupTokenScreenShape,
   parseSetupTokenPrompt,
 } from "./setup-token-parse.js";
 
@@ -540,12 +541,12 @@ describe("parseSetupTokenCredential", () => {
     expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
   });
 
-  it("returns null for duplicate anchors in a bare carriage-return record", () => {
-    // Canonicalization keeps the duplicate-anchor guard closed. Two success
-    // blocks joined by a bare carriage return still fail closed.
+  it("returns the token when a redraw repeats the same record in a bare carriage-return stream", () => {
+    // Claude Code 2.1.3xx redraws the frame, so the same success record can
+    // appear more than one time. Identical records yield the one token.
     const one = successScreenJoined([FULL_TOKEN], "\r");
     const text = `${one}\r${one}`;
-    expect(parseSetupTokenCredential(text)).toBeNull();
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
   });
 
   it("returns null for junk between the anchors in a bare carriage-return record", () => {
@@ -644,8 +645,103 @@ describe("parseSetupTokenCredential", () => {
     expect(parseSetupTokenCredential(text)).toBeNull();
   });
 
-  it("returns null for a duplicate success block", () => {
+  it("returns the token for a repeated identical success block", () => {
     const text = `${successScreen([FULL_TOKEN])}\n${successScreen([FULL_TOKEN])}`;
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
+  it("returns null when two success blocks carry different tokens", () => {
+    const other = `${TOKEN_FRAGMENT_A}9999ZZZZYYYY_XXXX-WWWW`;
+    const text = `${successScreen([FULL_TOKEN])}\n${successScreen([other])}`;
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("reads the token when the validity phrase is not '1 year'", () => {
+    // Claude Code 2.1.3xx computes the phrase from the token expiry.
+    for (const phrase of ["364 days", "365 days", "less than a day"]) {
+      const text = successScreen([FULL_TOKEN]).replace("valid for 1 year", `valid for ${phrase}`);
+      expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+    }
+  });
+
+  it("returns null for a validity phrase with punctuation or markup", () => {
+    const text = successScreen([FULL_TOKEN]).replace("valid for 1 year", "valid for <b>1</b> year");
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("reads the token through a spinner redraw that moves the cursor up and erases lines", () => {
+    // Ink redraws a frame with cursor-up and erase-line sequences and no line
+    // feed. A spinner frame before the success screen must not glue onto it.
+    const erase = "\x1b[2K\x1b[1A\x1b[2K\x1b[G";
+    const spinner = "\u273B Creating token\u2026";
+    const text = `${spinner}${erase}${spinner}${erase}${successScreen([TOKEN_FRAGMENT_A, TOKEN_FRAGMENT_B])}`;
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
+  it("returns null when a one-word line is glued directly after a wrapped token", () => {
+    // Review finding: a fragment-shaped word right after the token must not join.
+    const text = successScreen([TOKEN_FRAGMENT_A, TOKEN_FRAGMENT_B, "Copied"]);
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("returns null when two token lines sit next to each other", () => {
+    const text = successScreen([FULL_TOKEN, FULL_TOKEN]);
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("skips a record with no valid token and binds a later good record", () => {
+    // Review finding: a frame caught mid-redraw must not block the good record.
+    const bad = successScreen(["sk-ant-oat01-short"]);
+    const text = `${bad}\n${successScreen([FULL_TOKEN])}`;
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
+  it("reads the token when every word and row is placed with cursor-position moves", () => {
+    // A cell renderer can place each word with CUP (ESC[row;colH) and write no
+    // spaces or line feeds at all. The compact fallback still finds the token.
+    const at = (r: number, c: number) => `\x1b[${r};${c}H`;
+    const text = [
+      `${at(10, 1)}Your${at(10, 6)}OAuth${at(10, 12)}token${at(10, 18)}(valid${at(10, 25)}for${at(10, 29)}1${at(10, 31)}year):`,
+      `${at(12, 1)}\x1b[33m${TOKEN_FRAGMENT_A}${at(13, 1)}${TOKEN_FRAGMENT_B}\x1b[39m`,
+      `${at(15, 1)}\x1b[2mStore${at(15, 7)}this${at(15, 12)}token${at(15, 18)}securely.${at(15, 28)}You${at(15, 32)}won't${at(15, 38)}be${at(15, 41)}able${at(15, 46)}to${at(15, 49)}see${at(15, 53)}it${at(15, 56)}again.`,
+    ].join("");
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
+  it("returns null from the compact fallback when a spinner glyph sits inside the token", () => {
+    const at = (r: number, c: number) => `\x1b[${r};${c}H`;
+    const text = `${at(1, 1)}Your OAuth token (valid for 1 year):${at(2, 1)}${TOKEN_FRAGMENT_A}\u273B${TOKEN_FRAGMENT_B}${at(3, 1)}Store this token securely.`;
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("describes a screen shape without any token, code or URL character", () => {
+    const screen = `\x1b]8;;https://claude.com/cai/oauth/authorize?state=abc\x07link\x1b]8;;\x07\n${successScreen([TOKEN_FRAGMENT_A, TOKEN_FRAGMENT_B])}`;
+    const shape = describeSetupTokenScreenShape(screen);
+    expect(shape).toContain("Your OAuth token");
+    expect(shape).not.toContain("AAAABBBB");
+    expect(shape).not.toContain("2222FFFF");
+    expect(shape).not.toContain("sk-ant");
+    expect(shape).not.toContain("claude.com");
+  });
+
+  it("reads the token when the success screen reuses cells drawn before the prompt", () => {
+    // Live 2 Dec 2026 shape (Claude Code 2.1.325): the cell-diff renderer skips
+    // characters already on screen, so the after-anchor is incomplete in the
+    // post-prompt stream. With the pre-prompt screen as context it reads in full.
+    const at = (r: number, c: number) => `\x1b[${r};${c}H`;
+    const before = `${at(5, 3)}Store this token securely. You won't be able to see it again.`;
+    const after = `${at(1, 3)}Your OAuth token (valid for 1 year):${at(3, 3)}${TOKEN_FRAGMENT_A}${at(4, 3)}${TOKEN_FRAGMENT_B}${at(5, 3)}Store this${at(5, 14)}token`;
+    expect(parseSetupTokenCredential(after)).toBeNull();
+    expect(parseSetupTokenCredential(after, before)).toBe(FULL_TOKEN);
+  });
+
+  it("reads a token with another one-digit OAuth token version", () => {
+    const oat02 = FULL_TOKEN.replace("sk-ant-oat01-", "sk-ant-oat02-");
+    expect(parseSetupTokenCredential(successScreen([oat02]))).toBe(oat02);
+  });
+
+  it("returns null when a non-blank line follows the token inside the record", () => {
+    const text = successScreen([TOKEN_FRAGMENT_A, "", "trailing-word", ""]);
     expect(parseSetupTokenCredential(text)).toBeNull();
   });
 

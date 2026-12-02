@@ -434,9 +434,16 @@ export function parseSetupTokenPrompt(text: string): SetupTokenPrompt | null {
 // prints a token that starts with this exact prefix. The opaque tail follows.
 export const SETUP_TOKEN_PREFIX = "sk-ant-oat01-";
 
-// The line that introduces the token. The success screen prints this exact line
-// right before the token block. The token parser binds the token to this anchor.
+// The line that introduces the token. Claude Code 2.1.205 printed this exact
+// line. Claude Code 2.1.3xx computes the "valid for" wording from the token's
+// real expiry, so the parser accepts the canonical line and any short validity
+// phrase in the same position (see {@link SETUP_TOKEN_BEFORE_ANCHOR_RE}).
 export const SETUP_TOKEN_BEFORE_ANCHOR = "Your OAuth token (valid for 1 year):";
+
+// The before-anchor line with any short validity phrase, after whitespace is
+// collapsed. The phrase is letters, digits and spaces only (for example
+// "1 year", "364 days", "less than a day").
+const SETUP_TOKEN_BEFORE_ANCHOR_RE = /^Your OAuth token \(valid for [A-Za-z0-9 ]{1,32}\):$/;
 
 // The line that follows the token. The success screen prints this exact line
 // right after the token block. The token parser binds the token to this anchor.
@@ -453,73 +460,270 @@ const TOKEN_FRAGMENT_RE = /^[A-Za-z0-9_-]+$/;
 // starts with the exact prefix and continues over the token character class. The
 // minimum tail length rejects a bare prefix and a short, noisy candidate. A real
 // opaque tail is far longer than this floor.
-const FULL_TOKEN_RE = /^sk-ant-oat01-[A-Za-z0-9_-]{20,}$/;
+const FULL_TOKEN_RE = /^sk-ant-oat0[0-9]-[A-Za-z0-9_-]{20,}$/;
+
+// The start of a token line: the OAuth-token prefix with any one-digit version.
+const TOKEN_START_RE = /^sk-ant-oat0[0-9]-/;
+
+// Vertical cursor moves and erase sequences. The Ink renderer of Claude Code
+// 2.1.3xx redraws the whole frame (spinner included) by moving the cursor up and
+// erasing lines, with no line feed. The token parser maps each of these to a
+// line break before it removes the other control sequences, so a redrawn line
+// never glues onto the previous frame's text.
+// eslint-disable-next-line no-control-regex
+const CSI_VERTICAL_OR_ERASE_RE = /\x1b\[[0-9;]*[ABEFJK]/g;
+
+function collapse(line: string): string {
+  return line.replace(/\s+/g, " ").trim();
+}
 
 /**
- * Returns the index of the one line that equals `anchor` after a trim. Returns
- * null when no line matches. Returns null when more than one line matches, so a
- * duplicate success block fails closed.
+ * Reads the token that starts on the first line after `from` that begins with
+ * {@link SETUP_TOKEN_PREFIX} and ends before `to`. It joins that line with the
+ * directly following non-blank fragment lines (the terminal hard-wraps the
+ * token), and stops at the first blank or non-fragment line. Lines before the
+ * token (spinner or status redraws) are skipped; only blank lines may follow it.
+ * Returns null when no such line exists, a non-blank line follows the token, or
+ * the joined value does not match the full token shape.
  */
-function singleAnchorIndex(lines: string[], anchor: string): number | null {
-  let found: number | null = null;
-  for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].trim() !== anchor) continue;
-    if (found !== null) return null;
-    found = i;
+/**
+ * Returns true when `fragments` have the shape of one value hard-wrapped by the
+ * terminal: every line but the last has the same length (the terminal width) and
+ * the last is no longer. No continuation line may hold the token prefix. This
+ * stops a following one-word line, or a second token, from being glued onto a
+ * wrapped token. Residual: a token that fits on one line followed directly (no
+ * blank line) by a one-word line still joins; the 2.1.3xx layout always puts a
+ * blank line after the token, and the full-shape check still applies.
+ */
+function isTerminalWrap(fragments: string[]): boolean {
+  if (fragments.slice(1).some((f) => f.includes("sk-ant-"))) return false;
+  if (fragments.length < 2) return true;
+  const width = fragments[0].length;
+  const middle = fragments.slice(0, -1).every((f) => f.length === width);
+  return middle && fragments[fragments.length - 1].length <= width;
+}
+
+function tokenBetween(lines: string[], from: number, to: number): string | null {
+  for (let i = from + 1; i < to; i += 1) {
+    const first = lines[i];
+    if (!TOKEN_START_RE.test(first)) continue;
+    if (!TOKEN_FRAGMENT_RE.test(first)) return null;
+    const fragments = [first];
+    let j = i + 1;
+    for (; j < to; j += 1) {
+      const next = lines[j];
+      if (next.length === 0 || !TOKEN_FRAGMENT_RE.test(next)) break;
+      fragments.push(next);
+    }
+    // Only blank lines may sit between the token and the after-anchor. Any other
+    // line could be a split token with a stray line in it, so the record fails.
+    for (; j < to; j += 1) if (lines[j].length !== 0) return null;
+    if (!isTerminalWrap(fragments)) return null;
+    const token = fragments.join("");
+    return FULL_TOKEN_RE.test(token) ? token : null;
   }
-  return found;
+  return null;
 }
 
 /**
  * Parses the Claude `setup-token` success screen and returns the minted OAuth
  * token, or null. The parser removes the terminal control sequences first, then
- * binds the token to the exact success record. It requires the before-anchor
- * line {@link SETUP_TOKEN_BEFORE_ANCHOR} and the after-anchor line
- * {@link SETUP_TOKEN_AFTER_ANCHOR}, in that order, exactly one time each. It
- * reads only the lines between the two anchors. It de-wraps the token: it joins
- * the fragment lines with no separator, the same way the terminal split one
- * token across the physical lines. It validates the joined value against the
- * token shape.
+ * binds the token to a success record: a before-anchor line, the token, and the
+ * after-anchor line {@link SETUP_TOKEN_AFTER_ANCHOR}, in that order. It de-wraps
+ * the token across the physical terminal lines and validates the full token
+ * shape.
  *
- * The parser fails closed for any other input. It returns null for a
- * token-shaped value outside the two anchors (before submit, in retry or error
- * text, or after a cancellation), a duplicate success block, an anchor out of
- * order, a missing anchor, extra text on a token line, a stray prose line
- * between the anchors, a wrong prefix, and a value that does not match the token
- * shape. It never logs any input byte and never puts any input byte into a
- * thrown error. The parser is a pure function.
+ * Claude Code 2.1.3xx redraws the screen while it animates a spinner, so the
+ * captured stream can hold the success record more than one time and can hold
+ * spinner or status lines around it. The parser reads every complete record and
+ * accepts the token only when every record that holds a valid token yields the
+ * same one token; a record with no valid token is skipped. It returns null for a
+ * missing anchor, anchors out of order, a token-shaped value outside a record, no
+ * record with a valid token, and two records with different tokens.
+ * It never logs any input byte and never puts any input byte into a thrown
+ * error. The parser is a pure function.
  */
-export function parseSetupTokenCredential(text: string): string | null {
+export function parseSetupTokenCredential(text: string, screenContext = ""): string | null {
   if (typeof text !== "string" || text.length === 0) return null;
-  const clean = stripTerminalControls(text);
-  // Canonicalize the record delimiter. The real terminal redraw joins the
-  // before-anchor line, the token, and the after-anchor line with a bare
-  // carriage return, or a CRLF pair, instead of a line feed. Map each CRLF and
-  // each bare carriage return to one line feed, so each anchor line and each
-  // token fragment lands on its own line. This step changes the record
-  // delimiter only. It cannot add a token byte, and the interval validation
-  // below still rejects partial, extra, or prose data.
-  const normalized = clean.replace(/\r\n|\r/g, "\n");
-  const lines = normalized.split("\n");
+  const clean = stripTerminalControls(text.replace(CSI_VERTICAL_OR_ERASE_RE, "\n"));
+  // Canonicalize the record delimiter: map each CRLF and each bare carriage
+  // return to one line feed, so each anchor line and each token fragment lands
+  // on its own line.
+  const lines = clean.replace(/\r\n|\r/g, "\n").split("\n").map(collapse);
 
-  const beforeIndex = singleAnchorIndex(lines, SETUP_TOKEN_BEFORE_ANCHOR);
-  const afterIndex = singleAnchorIndex(lines, SETUP_TOKEN_AFTER_ANCHOR);
-  if (beforeIndex === null || afterIndex === null) return null;
-  if (afterIndex <= beforeIndex) return null;
-
-  // Read only the non-blank lines strictly between the two anchors. Each line
-  // must be one token fragment. A stray prose line, or extra text on a token
-  // line, fails the fragment test and the parser returns null.
-  const fragments: string[] = [];
-  for (let i = beforeIndex + 1; i < afterIndex; i += 1) {
-    const trimmed = lines[i].trim();
-    if (trimmed.length === 0) continue;
-    if (!TOKEN_FRAGMENT_RE.test(trimmed)) return null;
-    fragments.push(trimmed);
+  const tokens = new Set<string>();
+  let recordSeen = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!SETUP_TOKEN_BEFORE_ANCHOR_RE.test(lines[i])) continue;
+    let after = -1;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (SETUP_TOKEN_BEFORE_ANCHOR_RE.test(lines[j])) break;
+      if (lines[j] === SETUP_TOKEN_AFTER_ANCHOR) {
+        after = j;
+        break;
+      }
+    }
+    if (after < 0) continue;
+    recordSeen = true;
+    // A record with no valid token (for example a frame caught mid-redraw) is
+    // skipped, so a later good record can still bind. Two different tokens fail
+    // below.
+    const token = tokenBetween(lines, i, after);
+    if (!token) continue;
+    tokens.add(token);
   }
-  if (fragments.length === 0) return null;
+  // No complete record in the raw stream: replay the whole session (the
+  // pre-prompt screen as context, then this stream) onto a cell grid and read
+  // the screen as displayed. A cell-diff renderer reuses characters drawn before
+  // the prompt, so the context is needed to see the full anchor lines.
+  if (tokens.size === 0 && !recordSeen) {
+    return parseRecordsFromLines(renderTerminalScreen(screenContext + text).split("\n"));
+  }
+  if (tokens.size !== 1) return null;
+  return [...tokens][0];
+}
 
-  const token = fragments.join("");
-  if (!FULL_TOKEN_RE.test(token)) return null;
-  return token;
+/**
+ * Applies the record rules to already-split screen lines (no control sequences).
+ * Returns the one token every valid record yields, or null.
+ */
+function parseRecordsFromLines(rawLines: string[]): string | null {
+  const lines = rawLines.map(collapse);
+  const tokens = new Set<string>();
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!SETUP_TOKEN_BEFORE_ANCHOR_RE.test(lines[i])) continue;
+    let after = -1;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (SETUP_TOKEN_BEFORE_ANCHOR_RE.test(lines[j])) break;
+      if (lines[j] === SETUP_TOKEN_AFTER_ANCHOR) {
+        after = j;
+        break;
+      }
+    }
+    if (after < 0) continue;
+    const token = tokenBetween(lines, i, after);
+    if (token) tokens.add(token);
+  }
+  return tokens.size === 1 ? [...tokens][0] : null;
+}
+
+// One escape sequence: OSC, CSI (parameters, intermediates, final byte) or a
+// two-byte escape.
+// eslint-disable-next-line no-control-regex
+const SCREEN_TOKEN_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[([0-?]*)[ -/]*([@-~])|\x1b[@-_]|[\s\S]/g;
+
+const SCREEN_MAX_ROWS = 2000;
+const SCREEN_MAX_COLS = 1000;
+const SCREEN_START_ROW = 200;
+
+/**
+ * Replays a terminal stream onto a cell grid and returns the final screen, one
+ * line per row, trailing spaces trimmed. It honours printable characters, CR,
+ * LF, BS, TAB and the CSI cursor and erase commands (CUP/HVP H f, CHA G, HPA `,
+ * VPA d, CUU A, CUD B, CUF C, CUB D, CNL E, CPL F, EL K, ED J). Other sequences,
+ * OSC and colour are ignored. There is no line wrap and no scrolling; the grid
+ * is bounded. This reads the screen the way a person would see it after any
+ * redraw, so a word-per-cursor-move layout or a repainted frame reads as plain
+ * lines. It is a pure function and never logs.
+ */
+export function renderTerminalScreen(text: string): string {
+  const grid: string[][] = [[]];
+  // A full clear (ED 2/3) can wipe the success screen before exit, so the
+  // screen is kept as a snapshot before each full clear.
+  const snapshots: string[] = [];
+  const snapshot = () => grid.map((l) => l.join("").replace(/\s+$/, "")).join("\n");
+  // The caller usually passes only the stream after the prompt, so a redraw can
+  // move the cursor above where the stream starts. Start lower to leave headroom.
+  let row = SCREEN_START_ROW;
+  let col = 0;
+  const line = (r: number) => {
+    while (grid.length <= r) grid.push([]);
+    return grid[r];
+  };
+  const clamp = () => {
+    row = Math.max(0, Math.min(row, SCREEN_MAX_ROWS - 1));
+    col = Math.max(0, Math.min(col, SCREEN_MAX_COLS - 1));
+  };
+  for (const m of text.matchAll(SCREEN_TOKEN_RE)) {
+    const seq = m[0];
+    if (seq.length > 1 && seq.charCodeAt(0) === 0x1b) {
+      if (m[2] === undefined) continue; // OSC or two-byte escape
+      const params = (m[1] ?? "").replace(/^\?/, "").split(";").map((v) => Number.parseInt(v, 10));
+      const n = Number.isFinite(params[0]) && params[0] > 0 ? params[0] : 1;
+      const p0 = Number.isFinite(params[0]) ? params[0] : 0;
+      switch (m[2]) {
+        case "H": case "f":
+          row = (Number.isFinite(params[0]) && params[0] > 0 ? params[0] : 1) - 1;
+          col = (Number.isFinite(params[1]) && params[1] > 0 ? params[1] : 1) - 1;
+          break;
+        case "G": case "`": col = n - 1; break;
+        case "d": row = n - 1; break;
+        case "A": row -= n; break;
+        case "B": row += n; break;
+        case "C": col += n; break;
+        case "D": col -= n; break;
+        case "E": row += n; col = 0; break;
+        case "F": row -= n; col = 0; break;
+        case "K": {
+          const l = line(row);
+          if (p0 === 0) l.length = Math.min(l.length, col);
+          else if (p0 === 1) for (let c = 0; c <= col && c < l.length; c += 1) l[c] = " ";
+          else l.length = 0;
+          break;
+        }
+        case "J":
+          if (p0 === 0) { line(row).length = Math.min(line(row).length, col); grid.length = row + 1; }
+          else if (p0 === 1) for (let r = 0; r <= row; r += 1) line(r).length = 0;
+          else { if (snapshots.length < 50) snapshots.push(snapshot()); grid.length = 0; grid.push([]); }
+          break;
+        default: break;
+      }
+      clamp();
+      continue;
+    }
+    if (seq === "\r") { col = 0; continue; }
+    if (seq === "\n") { row += 1; clamp(); continue; }
+    if (seq === "\b") { col = Math.max(0, col - 1); continue; }
+    if (seq === "\t") { col = Math.min(SCREEN_MAX_COLS - 1, (Math.floor(col / 8) + 1) * 8); continue; }
+    const code = seq.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) continue;
+    const l = line(row);
+    while (l.length < col) l.push(" ");
+    l[col] = seq;
+    col = Math.min(col + 1, SCREEN_MAX_COLS - 1);
+  }
+  snapshots.push(snapshot());
+  return snapshots.join("\n");
+}
+
+// Words that the setup-token screens print. The shape description shows only
+// these words literally; every other token-class run is replaced by its length.
+const SHAPE_KNOWN_WORDS = new Set(
+  ("Long-lived authentication token created successfully Your OAuth valid for year years day days " +
+    "less than a Store this securely You won't be able to see it again Use by setting export " +
+    "CLAUDE_CODE_OAUTH_TOKEN Paste code here if prompted Browser didn't open the url below sign in " +
+    "c copy Hold Shift while selecting your terminal's native Welcome Claude Code Opening browser " +
+    "Press Enter retry OAuth error That wasn't accepted").split(" "),
+);
+
+/**
+ * Returns a secret-free outline of a setup-token screen for diagnostics: escape
+ * sequences become `<X>` tags named by their final byte, line breaks are kept,
+ * known screen words stay literal, and every other run of letters, digits, `_`
+ * or `-` becomes `#<length>`. No token, code or URL character can appear in the
+ * result. The output is capped at 4000 characters.
+ */
+export function describeSetupTokenScreenShape(text: string): string {
+  if (typeof text !== "string") return "";
+  const tagged = text
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "<OSC>")
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-?]*[ -/]*([@-~])/g, "<$1>")
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b([@-_])/g, "<E$1>")
+    .replace(/\r\n|\r|\n/g, "⏎\n");
+  const masked = tagged.replace(/[A-Za-z0-9_'-]+/g, (w) => (SHAPE_KNOWN_WORDS.has(w) ? w : `#${w.length}`));
+  // eslint-disable-next-line no-control-regex
+  return masked.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "·").slice(-4000);
 }
