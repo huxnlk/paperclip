@@ -549,6 +549,7 @@ export function parseSetupTokenCredential(text: string): string | null {
   const lines = clean.replace(/\r\n|\r/g, "\n").split("\n").map(collapse);
 
   const tokens = new Set<string>();
+  let recordSeen = false;
   for (let i = 0; i < lines.length; i += 1) {
     if (!SETUP_TOKEN_BEFORE_ANCHOR_RE.test(lines[i])) continue;
     let after = -1;
@@ -560,6 +561,7 @@ export function parseSetupTokenCredential(text: string): string | null {
       }
     }
     if (after < 0) continue;
+    recordSeen = true;
     // A record with no valid token (for example a frame caught mid-redraw) is
     // skipped, so a later good record can still bind. Two different tokens fail
     // below.
@@ -567,6 +569,152 @@ export function parseSetupTokenCredential(text: string): string | null {
     if (!token) continue;
     tokens.add(token);
   }
+  if (tokens.size === 0 && !recordSeen) return parseRecordsFromLines(renderTerminalScreen(text).split("\n"));
   if (tokens.size !== 1) return null;
   return [...tokens][0];
+}
+
+/**
+ * Applies the record rules to already-split screen lines (no control sequences).
+ * Returns the one token every valid record yields, or null.
+ */
+function parseRecordsFromLines(rawLines: string[]): string | null {
+  const lines = rawLines.map(collapse);
+  const tokens = new Set<string>();
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!SETUP_TOKEN_BEFORE_ANCHOR_RE.test(lines[i])) continue;
+    let after = -1;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (SETUP_TOKEN_BEFORE_ANCHOR_RE.test(lines[j])) break;
+      if (lines[j] === SETUP_TOKEN_AFTER_ANCHOR) {
+        after = j;
+        break;
+      }
+    }
+    if (after < 0) continue;
+    const token = tokenBetween(lines, i, after);
+    if (token) tokens.add(token);
+  }
+  return tokens.size === 1 ? [...tokens][0] : null;
+}
+
+// One escape sequence: OSC, CSI (parameters, intermediates, final byte) or a
+// two-byte escape.
+// eslint-disable-next-line no-control-regex
+const SCREEN_TOKEN_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[([0-?]*)[ -/]*([@-~])|\x1b[@-_]|[\s\S]/g;
+
+const SCREEN_MAX_ROWS = 2000;
+const SCREEN_MAX_COLS = 1000;
+const SCREEN_START_ROW = 200;
+
+/**
+ * Replays a terminal stream onto a cell grid and returns the final screen, one
+ * line per row, trailing spaces trimmed. It honours printable characters, CR,
+ * LF, BS, TAB and the CSI cursor and erase commands (CUP/HVP H f, CHA G, HPA `,
+ * VPA d, CUU A, CUD B, CUF C, CUB D, CNL E, CPL F, EL K, ED J). Other sequences,
+ * OSC and colour are ignored. There is no line wrap and no scrolling; the grid
+ * is bounded. This reads the screen the way a person would see it after any
+ * redraw, so a word-per-cursor-move layout or a repainted frame reads as plain
+ * lines. It is a pure function and never logs.
+ */
+export function renderTerminalScreen(text: string): string {
+  const grid: string[][] = [[]];
+  // A full clear (ED 2/3) can wipe the success screen before exit, so the
+  // screen is kept as a snapshot before each full clear.
+  const snapshots: string[] = [];
+  const snapshot = () => grid.map((l) => l.join("").replace(/\s+$/, "")).join("\n");
+  // The caller usually passes only the stream after the prompt, so a redraw can
+  // move the cursor above where the stream starts. Start lower to leave headroom.
+  let row = SCREEN_START_ROW;
+  let col = 0;
+  const line = (r: number) => {
+    while (grid.length <= r) grid.push([]);
+    return grid[r];
+  };
+  const clamp = () => {
+    row = Math.max(0, Math.min(row, SCREEN_MAX_ROWS - 1));
+    col = Math.max(0, Math.min(col, SCREEN_MAX_COLS - 1));
+  };
+  for (const m of text.matchAll(SCREEN_TOKEN_RE)) {
+    const seq = m[0];
+    if (seq.length > 1 && seq.charCodeAt(0) === 0x1b) {
+      if (m[2] === undefined) continue; // OSC or two-byte escape
+      const params = (m[1] ?? "").replace(/^\?/, "").split(";").map((v) => Number.parseInt(v, 10));
+      const n = Number.isFinite(params[0]) && params[0] > 0 ? params[0] : 1;
+      const p0 = Number.isFinite(params[0]) ? params[0] : 0;
+      switch (m[2]) {
+        case "H": case "f":
+          row = (Number.isFinite(params[0]) && params[0] > 0 ? params[0] : 1) - 1;
+          col = (Number.isFinite(params[1]) && params[1] > 0 ? params[1] : 1) - 1;
+          break;
+        case "G": case "`": col = n - 1; break;
+        case "d": row = n - 1; break;
+        case "A": row -= n; break;
+        case "B": row += n; break;
+        case "C": col += n; break;
+        case "D": col -= n; break;
+        case "E": row += n; col = 0; break;
+        case "F": row -= n; col = 0; break;
+        case "K": {
+          const l = line(row);
+          if (p0 === 0) l.length = Math.min(l.length, col);
+          else if (p0 === 1) for (let c = 0; c <= col && c < l.length; c += 1) l[c] = " ";
+          else l.length = 0;
+          break;
+        }
+        case "J":
+          if (p0 === 0) { line(row).length = Math.min(line(row).length, col); grid.length = row + 1; }
+          else if (p0 === 1) for (let r = 0; r <= row; r += 1) line(r).length = 0;
+          else { if (snapshots.length < 50) snapshots.push(snapshot()); grid.length = 0; grid.push([]); }
+          break;
+        default: break;
+      }
+      clamp();
+      continue;
+    }
+    if (seq === "\r") { col = 0; continue; }
+    if (seq === "\n") { row += 1; clamp(); continue; }
+    if (seq === "\b") { col = Math.max(0, col - 1); continue; }
+    if (seq === "\t") { col = Math.min(SCREEN_MAX_COLS - 1, (Math.floor(col / 8) + 1) * 8); continue; }
+    const code = seq.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) continue;
+    const l = line(row);
+    while (l.length < col) l.push(" ");
+    l[col] = seq;
+    col = Math.min(col + 1, SCREEN_MAX_COLS - 1);
+  }
+  snapshots.push(snapshot());
+  return snapshots.join("\n");
+}
+
+// Words that the setup-token screens print. The shape description shows only
+// these words literally; every other token-class run is replaced by its length.
+const SHAPE_KNOWN_WORDS = new Set(
+  ("Long-lived authentication token created successfully Your OAuth valid for year years day days " +
+    "less than a Store this securely You won't be able to see it again Use by setting export " +
+    "CLAUDE_CODE_OAUTH_TOKEN Paste code here if prompted Browser didn't open the url below sign in " +
+    "c copy Hold Shift while selecting your terminal's native Welcome Claude Code Opening browser " +
+    "Press Enter retry OAuth error That wasn't accepted").split(" "),
+);
+
+/**
+ * Returns a secret-free outline of a setup-token screen for diagnostics: escape
+ * sequences become `<X>` tags named by their final byte, line breaks are kept,
+ * known screen words stay literal, and every other run of letters, digits, `_`
+ * or `-` becomes `#<length>`. No token, code or URL character can appear in the
+ * result. The output is capped at 4000 characters.
+ */
+export function describeSetupTokenScreenShape(text: string): string {
+  if (typeof text !== "string") return "";
+  const tagged = text
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "<OSC>")
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-?]*[ -/]*([@-~])/g, "<$1>")
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b([@-_])/g, "<E$1>")
+    .replace(/\r\n|\r|\n/g, "⏎\n");
+  const masked = tagged.replace(/[A-Za-z0-9_'-]+/g, (w) => (SHAPE_KNOWN_WORDS.has(w) ? w : `#${w.length}`));
+  // eslint-disable-next-line no-control-regex
+  return masked.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "·").slice(-4000);
 }

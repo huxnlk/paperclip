@@ -8,6 +8,7 @@ import {
 import {
   parseSetupTokenCredential,
   parseSetupTokenPrompt,
+  describeSetupTokenScreenShape,
   type SetupTokenPrompt,
 } from "./setup-token-parse.js";
 
@@ -380,6 +381,12 @@ export async function runSetupTokenLogin(
     // sink and await it. The runner fails closed: a missing sink, a clean exit
     // with no bound token, and a sink rejection each end the run as a failure. It
     // reports success only after the sink resolves.
+    if (!tokenBytes && onCredential) {
+      // The command exited cleanly but no token bound. Log a secret-free outline
+      // of the post-prompt screen (known words literal, everything else masked to
+      // a length) so the layout can be diagnosed without the token.
+      log(`[paperclip] Setup-token login: no token found; screen shape: ${describeSetupTokenScreenShape(tokenBuffer)}`);
+    }
     const delivered = await deliverCredential();
     if (!delivered) {
       log("[paperclip] Setup-token login: the credential did not land; treating the run as a failure.");

@@ -11,6 +11,7 @@ import {
   SETUP_TOKEN_REDIRECT_URI,
   SETUP_TOKEN_URL_QUERY_KEYS,
   parseSetupTokenCredential,
+  describeSetupTokenScreenShape,
   parseSetupTokenPrompt,
 } from "./setup-token-parse.js";
 
@@ -693,6 +694,34 @@ describe("parseSetupTokenCredential", () => {
     const bad = successScreen(["sk-ant-oat01-short"]);
     const text = `${bad}\n${successScreen([FULL_TOKEN])}`;
     expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
+  it("reads the token when every word and row is placed with cursor-position moves", () => {
+    // A cell renderer can place each word with CUP (ESC[row;colH) and write no
+    // spaces or line feeds at all. The compact fallback still finds the token.
+    const at = (r: number, c: number) => `\x1b[${r};${c}H`;
+    const text = [
+      `${at(10, 1)}Your${at(10, 6)}OAuth${at(10, 12)}token${at(10, 18)}(valid${at(10, 25)}for${at(10, 29)}1${at(10, 31)}year):`,
+      `${at(12, 1)}\x1b[33m${TOKEN_FRAGMENT_A}${at(13, 1)}${TOKEN_FRAGMENT_B}\x1b[39m`,
+      `${at(15, 1)}\x1b[2mStore${at(15, 7)}this${at(15, 12)}token${at(15, 18)}securely.${at(15, 28)}You${at(15, 32)}won't${at(15, 38)}be${at(15, 41)}able${at(15, 46)}to${at(15, 49)}see${at(15, 53)}it${at(15, 56)}again.`,
+    ].join("");
+    expect(parseSetupTokenCredential(text)).toBe(FULL_TOKEN);
+  });
+
+  it("returns null from the compact fallback when a spinner glyph sits inside the token", () => {
+    const at = (r: number, c: number) => `\x1b[${r};${c}H`;
+    const text = `${at(1, 1)}Your OAuth token (valid for 1 year):${at(2, 1)}${TOKEN_FRAGMENT_A}\u273B${TOKEN_FRAGMENT_B}${at(3, 1)}Store this token securely.`;
+    expect(parseSetupTokenCredential(text)).toBeNull();
+  });
+
+  it("describes a screen shape without any token, code or URL character", () => {
+    const screen = `\x1b]8;;https://claude.com/cai/oauth/authorize?state=abc\x07link\x1b]8;;\x07\n${successScreen([TOKEN_FRAGMENT_A, TOKEN_FRAGMENT_B])}`;
+    const shape = describeSetupTokenScreenShape(screen);
+    expect(shape).toContain("Your OAuth token");
+    expect(shape).not.toContain("AAAABBBB");
+    expect(shape).not.toContain("2222FFFF");
+    expect(shape).not.toContain("sk-ant");
+    expect(shape).not.toContain("claude.com");
   });
 
   it("returns null when a non-blank line follows the token inside the record", () => {
