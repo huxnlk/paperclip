@@ -9,6 +9,7 @@ import {
   parseSetupTokenCredential,
   parseSetupTokenPrompt,
   describeSetupTokenScreenShape,
+  renderTerminalScreen,
   type SetupTokenPrompt,
 } from "./setup-token-parse.js";
 
@@ -243,6 +244,8 @@ export async function runSetupTokenLogin(
   // it binds the token. It bounds the retained window the same way as the prompt
   // buffer, so the secret-bearing stream never grows without a bound.
   let tokenBuffer = "";
+  // The pre-prompt stream, kept only as screen context for the success parse.
+  let screenPrefix = "";
 
   // Reads the browser code and writes it to the matched prompt one time. The
   // routine never throws: it logs a fixed line on a provider error or a write
@@ -279,10 +282,11 @@ export async function runSetupTokenLogin(
   // bytes later, after a clean exit, through {@link deliverCredential}.
   const captureCredential = (): void => {
     if (!onCredential || tokenBytes) return;
-    const token = parseSetupTokenCredential(tokenBuffer);
+    const token = parseSetupTokenCredential(tokenBuffer, screenPrefix);
     if (!token) return;
     tokenBytes = Buffer.from(token, "utf8");
     tokenBuffer = "";
+    screenPrefix = "";
   };
 
   // Awaits the mandatory sink one time with the bound token bytes and reports
@@ -316,6 +320,10 @@ export async function runSetupTokenLogin(
       const prompt = parseSetupTokenPrompt(buffer);
       if (prompt) {
         promptSurfaced = true;
+        // Keep the pre-prompt screen (in memory only, never logged) as context for
+        // the success parse. Claude Code 2.1.3xx redraws only changed cells, so
+        // the success screen reuses characters already drawn before the prompt.
+        screenPrefix = buffer.slice(-CLAUDE_SETUP_TOKEN_MAX_BUFFER_CHARS);
         buffer = "";
         onPrompt(prompt);
         log("[paperclip] Setup-token login: surfaced the sign-in prompt.");
@@ -385,7 +393,9 @@ export async function runSetupTokenLogin(
       // The command exited cleanly but no token bound. Log a secret-free outline
       // of the post-prompt screen (known words literal, everything else masked to
       // a length) so the layout can be diagnosed without the token.
-      log(`[paperclip] Setup-token login: no token found; screen shape: ${describeSetupTokenScreenShape(tokenBuffer)}`);
+      const screen = renderTerminalScreen(screenPrefix + tokenBuffer)
+        .split("\n").filter((l) => l.trim()).slice(-30).join("\n");
+      log(`[paperclip] Setup-token login: no token found; screen shape: ${describeSetupTokenScreenShape(screen)}`);
     }
     const delivered = await deliverCredential();
     if (!delivered) {

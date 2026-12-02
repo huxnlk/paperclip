@@ -460,7 +460,10 @@ const TOKEN_FRAGMENT_RE = /^[A-Za-z0-9_-]+$/;
 // starts with the exact prefix and continues over the token character class. The
 // minimum tail length rejects a bare prefix and a short, noisy candidate. A real
 // opaque tail is far longer than this floor.
-const FULL_TOKEN_RE = /^sk-ant-oat01-[A-Za-z0-9_-]{20,}$/;
+const FULL_TOKEN_RE = /^sk-ant-oat0[0-9]-[A-Za-z0-9_-]{20,}$/;
+
+// The start of a token line: the OAuth-token prefix with any one-digit version.
+const TOKEN_START_RE = /^sk-ant-oat0[0-9]-/;
 
 // Vertical cursor moves and erase sequences. The Ink renderer of Claude Code
 // 2.1.3xx redraws the whole frame (spinner included) by moving the cursor up and
@@ -503,7 +506,7 @@ function isTerminalWrap(fragments: string[]): boolean {
 function tokenBetween(lines: string[], from: number, to: number): string | null {
   for (let i = from + 1; i < to; i += 1) {
     const first = lines[i];
-    if (!first.startsWith(SETUP_TOKEN_PREFIX)) continue;
+    if (!TOKEN_START_RE.test(first)) continue;
     if (!TOKEN_FRAGMENT_RE.test(first)) return null;
     const fragments = [first];
     let j = i + 1;
@@ -540,7 +543,7 @@ function tokenBetween(lines: string[], from: number, to: number): string | null 
  * It never logs any input byte and never puts any input byte into a thrown
  * error. The parser is a pure function.
  */
-export function parseSetupTokenCredential(text: string): string | null {
+export function parseSetupTokenCredential(text: string, screenContext = ""): string | null {
   if (typeof text !== "string" || text.length === 0) return null;
   const clean = stripTerminalControls(text.replace(CSI_VERTICAL_OR_ERASE_RE, "\n"));
   // Canonicalize the record delimiter: map each CRLF and each bare carriage
@@ -569,7 +572,13 @@ export function parseSetupTokenCredential(text: string): string | null {
     if (!token) continue;
     tokens.add(token);
   }
-  if (tokens.size === 0 && !recordSeen) return parseRecordsFromLines(renderTerminalScreen(text).split("\n"));
+  // No complete record in the raw stream: replay the whole session (the
+  // pre-prompt screen as context, then this stream) onto a cell grid and read
+  // the screen as displayed. A cell-diff renderer reuses characters drawn before
+  // the prompt, so the context is needed to see the full anchor lines.
+  if (tokens.size === 0 && !recordSeen) {
+    return parseRecordsFromLines(renderTerminalScreen(screenContext + text).split("\n"));
+  }
   if (tokens.size !== 1) return null;
   return [...tokens][0];
 }

@@ -724,6 +724,22 @@ describe("parseSetupTokenCredential", () => {
     expect(shape).not.toContain("claude.com");
   });
 
+  it("reads the token when the success screen reuses cells drawn before the prompt", () => {
+    // Live 2 Dec 2026 shape (Claude Code 2.1.325): the cell-diff renderer skips
+    // characters already on screen, so the after-anchor is incomplete in the
+    // post-prompt stream. With the pre-prompt screen as context it reads in full.
+    const at = (r: number, c: number) => `\x1b[${r};${c}H`;
+    const before = `${at(5, 3)}Store this token securely. You won't be able to see it again.`;
+    const after = `${at(1, 3)}Your OAuth token (valid for 1 year):${at(3, 3)}${TOKEN_FRAGMENT_A}${at(4, 3)}${TOKEN_FRAGMENT_B}${at(5, 3)}Store this${at(5, 14)}token`;
+    expect(parseSetupTokenCredential(after)).toBeNull();
+    expect(parseSetupTokenCredential(after, before)).toBe(FULL_TOKEN);
+  });
+
+  it("reads a token with another one-digit OAuth token version", () => {
+    const oat02 = FULL_TOKEN.replace("sk-ant-oat01-", "sk-ant-oat02-");
+    expect(parseSetupTokenCredential(successScreen([oat02]))).toBe(oat02);
+  });
+
   it("returns null when a non-blank line follows the token inside the record", () => {
     const text = successScreen([TOKEN_FRAGMENT_A, "", "trailing-word", ""]);
     expect(parseSetupTokenCredential(text)).toBeNull();
