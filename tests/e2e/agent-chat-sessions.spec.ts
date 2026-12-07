@@ -7,6 +7,43 @@ import { idle, json, send, setup } from "./agent-chat.shared";
 test.use({ trace: "retain-on-failure" });
 test.setTimeout(120_000);
 
+test("mobile chat switches organizations in place and keeps unsent drafts separate", async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const first = await setup(request);
+  const second = await setup(request);
+  try {
+    await page.goto(second.route);
+    await expect(page.getByTestId("task-chat-composer-input")).toBeVisible();
+    // A persisted non-chat page must not override the switcher's chat destination.
+    await page.goto(`/${second.company.issuePrefix}/dashboard`);
+    await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
+    await page.goto(first.route);
+    const composer = page.getByTestId("task-chat-composer-input");
+    await expect(composer).toBeVisible();
+    await composer.locator('[contenteditable="true"],textarea').first().fill("First organization unsent draft");
+
+    await page.getByRole("button", { name: `Open ${first.company.name} organization switcher`, exact: true }).click();
+    await page.getByRole("menuitem").filter({ hasText: second.company.name }).click();
+    // Chat entry uses the agent canonical URL key rather than its UUID.
+    await expect(page).toHaveURL(`/${second.company.issuePrefix}/chats/${second.agent.urlKey}`);
+    await expect(composer).toBeVisible();
+    await expect(composer).not.toContainText("First organization unsent draft");
+    await expect(page.getByRole("button", { name: `Open ${second.company.name} organization switcher`, exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: `Open ${second.company.name} organization switcher`, exact: true }).click();
+    await page.getByRole("menuitem").filter({ hasText: first.company.name }).click();
+    await expect(page).toHaveURL(`/${first.company.issuePrefix}/chats/${first.agent.urlKey}`);
+    await expect(composer).toContainText("First organization unsent draft");
+    for (const fixture of [first, second]) {
+      expect(await json(await request.get(fixture.chatPath))).toBeNull();
+      expect(await json(await request.get(`/api/companies/${fixture.company.id}/heartbeat-runs`))).toHaveLength(0);
+    }
+  } finally {
+    await second.restore();
+    await first.restore();
+  }
+});
+
 /**
  * Agent chat session lifecycle coverage: first-open semantics, the feature
  * flag, Stop + queued /new resets, and sidebar discovery. Shared fixtures

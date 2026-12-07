@@ -56,6 +56,10 @@ vi.mock("@/plugins/launchers", () => ({
   PluginLauncherOutlet: () => null,
 }));
 
+vi.mock("./SidebarCompanyMenu", () => ({
+  SidebarCompanyMenu: () => <button aria-label="Open Acme Labs organization switcher">Acme Labs</button>,
+}));
+
 function TaskBreadcrumbs({
   onOpen,
   panelControl,
@@ -146,6 +150,25 @@ describe("BreadcrumbBar", () => {
     expect(container.querySelector("h1")?.className).toContain("uppercase");
     expect(container.querySelector('[aria-label^="Switch agent"]')).toBeNull();
     expect(container.querySelector('[aria-label^="Pin "]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Show properties"]')!.click());
+    expect(toggle).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the organization switcher visible in the mobile chat header", async () => {
+    viewport.isMobile = true;
+    const toggle = vi.fn();
+    function ChatHeader() {
+      const { setBreadcrumbs, setBreadcrumbPanelControl } = useBreadcrumbs();
+      useEffect(() => {
+        setBreadcrumbs([{ label: "Chat" }]);
+        setBreadcrumbPanelControl({ open: false, onToggle: toggle });
+      }, [setBreadcrumbs, setBreadcrumbPanelControl]);
+      return <BreadcrumbBar showPropertiesToggle showCompanySwitcher />;
+    }
+    await act(async () => root.render(<BreadcrumbProvider><ChatHeader /></BreadcrumbProvider>));
+    expect(container.querySelector('[aria-label="Open Acme Labs organization switcher"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Open sidebar"]')).not.toBeNull();
+    expect(container.querySelector("h1")?.className).toBe("sr-only");
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Show properties"]')!.click());
     expect(toggle).toHaveBeenCalledOnce();
   });
