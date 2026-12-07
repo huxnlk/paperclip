@@ -67,7 +67,10 @@ export function useCompanyPageMemory() {
     ) {
       if (selectionSource !== "route_sync" && selectedCompany) {
         const paths = getCompanyPaths();
-        const targetPath = sanitizeRememberedPathForCompany({
+        // Chat switches preserve the workspace. The chat entry resolves the
+        // target company's recent conversation; page memory must not replace it.
+        const inChat = /^\/chats(?:\/|$)/.test(toCompanyRelativePath(location.pathname));
+        const targetPath = inChat ? "/chats" : sanitizeRememberedPathForCompany({
           path: paths[selectedCompanyId],
           companyPrefix: selectedCompany.issuePrefix,
         });
@@ -75,5 +78,5 @@ export function useCompanyPageMemory() {
       }
     }
     prevCompanyId.current = selectedCompanyId;
-  }, [selectedCompany, selectedCompanyId, selectionSource, navigate]);
+  }, [selectedCompany, selectedCompanyId, selectionSource, navigate, location.pathname]);
 }

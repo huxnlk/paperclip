@@ -14,6 +14,9 @@ test("mobile chat switches organizations in place and keeps unsent drafts separa
   try {
     await page.goto(second.route);
     await expect(page.getByTestId("task-chat-composer-input")).toBeVisible();
+    // A persisted non-chat page must not override the switcher's chat destination.
+    await page.goto(`/${second.company.issuePrefix}/dashboard`);
+    await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
     await page.goto(first.route);
     const composer = page.getByTestId("task-chat-composer-input");
     await expect(composer).toBeVisible();
