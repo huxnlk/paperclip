@@ -230,7 +230,16 @@ export function IdentitiesSection({
 
       <div>
         {usesPersonalIdentity ? (
-          personalGrant ? null : (
+          personalGrant ? (
+            personalGrant.subjectUserId === currentUserId && capabilities?.canConnectAsCurrentUser ? (
+              <div className="flex justify-end">
+                <Button size="sm" variant="outline" disabled={connectPending} onClick={onConnectAsMe}>
+                  {connectPending ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}
+                  Reconnect
+                </Button>
+              </div>
+            ) : null
+          ) : (
             <IdentityRow
               id="personal-identity"
               title="Personal account"
