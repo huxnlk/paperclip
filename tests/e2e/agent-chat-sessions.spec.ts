@@ -24,14 +24,15 @@ test("mobile chat switches organizations in place and keeps unsent drafts separa
 
     await page.getByRole("button", { name: `Open ${first.company.name} organization switcher`, exact: true }).click();
     await page.getByRole("menuitem").filter({ hasText: second.company.name }).click();
-    await expect(page).toHaveURL(new RegExp(`${second.route}$`));
+    // Chat entry uses the agent canonical URL key rather than its UUID.
+    await expect(page).toHaveURL(`/${second.company.issuePrefix}/chats/${second.agent.urlKey}`);
     await expect(composer).toBeVisible();
     await expect(composer).not.toContainText("First organization unsent draft");
     await expect(page.getByRole("button", { name: `Open ${second.company.name} organization switcher`, exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: `Open ${second.company.name} organization switcher`, exact: true }).click();
     await page.getByRole("menuitem").filter({ hasText: first.company.name }).click();
-    await expect(page).toHaveURL(new RegExp(`${first.route}$`));
+    await expect(page).toHaveURL(`/${first.company.issuePrefix}/chats/${first.agent.urlKey}`);
     await expect(composer).toContainText("First organization unsent draft");
     for (const fixture of [first, second]) {
       expect(await json(await request.get(fixture.chatPath))).toBeNull();
