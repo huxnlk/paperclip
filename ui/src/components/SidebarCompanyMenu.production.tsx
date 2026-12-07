@@ -222,7 +222,8 @@ function BuiltinCompanyMenu({ open: controlledOpen, onOpenChange }: SidebarCompa
     setOpen(false);
     if (isMobile) setSidebarOpen(false);
     if (shouldLeaveCurrentRoute) {
-      navigate(`/${company.issuePrefix}/dashboard`);
+      const destination = isCompanyRoute && location.pathname.split("/")[2]?.toLowerCase() === "chats" ? "chats" : "dashboard";
+      navigate(`/${company.issuePrefix}/${destination}`);
     }
   }
 

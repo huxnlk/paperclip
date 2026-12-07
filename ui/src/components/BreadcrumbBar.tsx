@@ -18,6 +18,7 @@ import { PluginSlotOutlet, usePluginSlots } from "@/plugins/slots";
 import { PluginLauncherOutlet, usePluginLaunchers } from "@/plugins/launchers";
 import { cn } from "../lib/utils";
 import { useCoordinatorPresentation } from "./coordinator/CoordinatorPresentation";
+import { SidebarCompanyMenu } from "./SidebarCompanyMenu";
 
 type GlobalToolbarContext = { companyId: string | null; companyPrefix: string | null };
 
@@ -53,7 +54,7 @@ function GlobalToolbar({
   );
 }
 
-export function BreadcrumbBar({ taskDetailLayout = false, showPropertiesToggle = taskDetailLayout }: { taskDetailLayout?: boolean; showPropertiesToggle?: boolean }) {
+export function BreadcrumbBar({ taskDetailLayout = false, showPropertiesToggle = taskDetailLayout, showCompanySwitcher = false }: { taskDetailLayout?: boolean; showPropertiesToggle?: boolean; showCompanySwitcher?: boolean }) {
   const coordinatorEnabled = useCoordinatorPresentation();
   const {
     breadcrumbs,
@@ -93,6 +94,20 @@ export function BreadcrumbBar({ taskDetailLayout = false, showPropertiesToggle =
       pageToolbar={isMobile ? null : breadcrumbToolbar}
     />
   );
+
+  if (isMobile && showCompanySwitcher) {
+    return (
+      <div className="h-(--sz-60px) shrink-0 flex min-w-0 items-center border-b border-border px-4">
+        <Button variant="ghost" size="icon-sm" className="mr-2 shrink-0" onClick={toggleSidebar} aria-label="Open sidebar">
+          <Menu className="h-5 w-5" />
+        </Button>
+        <h1 className="sr-only">Chat</h1>
+        <SidebarCompanyMenu />
+        {globalToolbarSlots}
+        {propertiesToggle}
+      </div>
+    );
+  }
 
   if (isMobile && mobileToolbar) {
     return (

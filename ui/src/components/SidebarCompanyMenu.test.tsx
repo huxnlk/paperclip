@@ -23,6 +23,7 @@ const mockNavigate = vi.hoisted(() => vi.fn());
 const mockOpenOnboarding = vi.hoisted(() => vi.fn());
 const mockSetSelectedCompanyId = vi.hoisted(() => vi.fn());
 const mockSetSidebarOpen = vi.hoisted(() => vi.fn());
+const mockSidebarState = vi.hoisted(() => ({ isMobile: false, collapsed: false, peeking: false }));
 const mockLocation = vi.hoisted(() => ({ pathname: "/PAP/dashboard" }));
 const mockSidebarPreferencesApi = vi.hoisted(() => ({
   getCompanyOrder: vi.fn(),
@@ -107,7 +108,7 @@ vi.mock("./CompanyPatternIcon", () => ({
 
 vi.mock("../context/SidebarContext", () => ({
   useSidebar: () => ({
-    isMobile: false,
+    ...mockSidebarState,
     setSidebarOpen: mockSetSidebarOpen,
   }),
 }));
@@ -158,6 +159,9 @@ describe("SidebarCompanyMenu", () => {
       updatedAt: null,
     });
     mockLocation.pathname = "/PAP/dashboard";
+    mockSidebarState.isMobile = false;
+    mockSidebarState.collapsed = false;
+    mockSidebarState.peeking = false;
     mockCompanyState.companies = null;
     mockCompanyState.companyListUnavailable = false;
   });
@@ -521,6 +525,32 @@ describe("SidebarCompanyMenu", () => {
     act(() => {
       root.unmount();
     });
+  });
+
+  it.each([false, true])("opens the selected company's chat entry from an agent conversation (production=%s)", async (production) => {
+    mockLocation.pathname = "/PAP/chats/engineer";
+    const { root } = renderMenu({ production });
+    await flushReact();
+    await openMenu(`Open Acme Labs ${production ? "company" : "organization"} switcher`);
+    const target = Array.from(document.body.querySelectorAll('[data-slot="dropdown-menu-item"]'))
+      .find((element) => element.textContent?.includes("Strata"));
+    expect(target).toBeTruthy();
+    act(() => target?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await flushReact();
+    expect(mockSetSelectedCompanyId).toHaveBeenCalledWith("company-2");
+    expect(mockNavigate).toHaveBeenCalledWith("/STR/chats");
+    act(() => root.unmount());
+  });
+
+  it("shows the mobile organization name even when the desktop sidebar was collapsed", async () => {
+    mockSidebarState.isMobile = true;
+    mockSidebarState.collapsed = true;
+    const { root } = renderMenu();
+    await flushReact();
+    const name = container.querySelector('[title="Acme Labs"]');
+    expect(name).not.toBeNull();
+    expect(name?.className).not.toContain("text-transparent");
+    act(() => root.unmount());
   });
 
   it("keeps the in-app company wizard and never leaves the app when self-hosted", async () => {

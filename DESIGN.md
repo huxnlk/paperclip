@@ -55,6 +55,10 @@ while those requests are pending.
 
 ## Mobile navigation and text fields
 
+Mobile agent chat keeps the active organization and its switcher in the header,
+even while its sidebar shows chat contacts. Switching organizations from chat
+opens the selected organization's chat entry and uses its own recent conversation.
+
 The fixed bottom navigation uses an opaque surface so scrolling content cannot
 show through its labels. On touch devices, editable controls use at least the
 16px base typography token to prevent Safari's automatic focus zoom. Larger

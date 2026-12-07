@@ -119,7 +119,11 @@ vi.mock("./AppConnectionSidebar", () => ({
 }));
 
 vi.mock("./BreadcrumbBar", () => ({
-  BreadcrumbBar: () => <div>Breadcrumbs</div>,
+  BreadcrumbBar: ({ showCompanySwitcher }: { showCompanySwitcher?: boolean }) => <div data-company-switcher={String(showCompanySwitcher ?? false)}>Breadcrumbs</div>,
+}));
+
+vi.mock("./AgentConversationsSidebar", () => ({
+  AgentConversationsSidebar: () => <div>Chat contacts</div>,
 }));
 
 vi.mock("./PropertiesPanel", () => ({
@@ -372,6 +376,22 @@ describe("Layout", () => {
       await act(async () => renderLayoutView(root, queryClient));
       expect(container.querySelector(".coordinator-workspace")).toBeNull();
     } finally { await act(async () => root.unmount()); queryClient.clear(); }
+  });
+
+  it("keeps company selection available on mobile chat with the contacts drawer closed", async () => {
+    mockSidebarState.isMobile = true;
+    mockSidebarState.sidebarOpen = false;
+    currentPathname = "/PAP/chats/engineer";
+    const root = createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      await act(async () => renderLayoutView(root, queryClient));
+      await flushReact();
+      expect(container.querySelector('[data-company-switcher="true"]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      queryClient.clear();
+    }
   });
 
   it("does not render the deployment explainer in the shared layout", async () => {
