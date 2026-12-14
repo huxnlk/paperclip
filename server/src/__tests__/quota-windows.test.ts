@@ -82,19 +82,19 @@ describe("secondsToWindowLabel", () => {
     expect(secondsToWindowLabel(undefined, "Secondary")).toBe("Secondary");
   });
 
-  it("labels windows under 6 hours as '5h'", () => {
-    expect(secondsToWindowLabel(3600, "fallback")).toBe("5h");   // 1h
-    expect(secondsToWindowLabel(18000, "fallback")).toBe("5h");  // 5h exactly
+  it("uses the reported duration without rounding to plan buckets", () => {
+    expect(secondsToWindowLabel(3_600, "fallback")).toBe("1h");
+    expect(secondsToWindowLabel(18_000, "fallback")).toBe("5h");
+    expect(secondsToWindowLabel(21_600, "fallback")).toBe("6h");
+    expect(secondsToWindowLabel(86_400, "fallback")).toBe("1d");
+    expect(secondsToWindowLabel(86_401, "fallback")).toBe("86401s");
+    expect(secondsToWindowLabel(604_800, "fallback")).toBe("7d");
   });
 
-  it("labels windows up to 24 hours as '24h'", () => {
-    expect(secondsToWindowLabel(21600, "fallback")).toBe("24h"); // 6h (≥6h boundary)
-    expect(secondsToWindowLabel(86400, "fallback")).toBe("24h"); // 24h exactly
-  });
-
-  it("labels windows up to 7 days as '7d'", () => {
-    expect(secondsToWindowLabel(86401, "fallback")).toBe("7d");   // just over 24h
-    expect(secondsToWindowLabel(604800, "fallback")).toBe("7d"); // 7d exactly
+  it("uses the fallback for invalid reported durations", () => {
+    expect(secondsToWindowLabel(0, "Primary")).toBe("Primary");
+    expect(secondsToWindowLabel(-60, "Secondary")).toBe("Secondary");
+    expect(secondsToWindowLabel(Number.NaN, "Secondary")).toBe("Secondary");
   });
 
   it("labels windows beyond 7 days with actual day count", () => {
@@ -699,7 +699,20 @@ describe("fetchCodexQuota", () => {
     });
     const windows = await fetchCodexQuota("token", null);
     expect(windows).toHaveLength(1);
-    expect(windows[0]).toMatchObject({ label: "5h limit", usedPercent: 30, resetsAt: "2026-01-02T00:00:00.000Z" });
+    expect(windows[0]).toMatchObject({ label: "1d limit", usedPercent: 30, resetsAt: "2026-01-02T00:00:00.000Z" });
+  });
+
+  it("labels a single primary WHAM window from its weekly duration", async () => {
+    mockFetch({
+      rate_limit: {
+        primary_window: { used_percent: 13, limit_window_seconds: 604_800, reset_at: "2026-12-20T03:21:17Z" },
+        secondary_window: null,
+      },
+    });
+    const windows = await fetchCodexQuota("token", null);
+    expect(windows).toEqual([
+      expect.objectContaining({ label: "Weekly limit", usedPercent: 13, resetsAt: "2026-12-20T03:21:17Z" }),
+    ]);
   });
 
   it("parses secondary_window alongside primary_window", async () => {
