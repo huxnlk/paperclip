@@ -2457,6 +2457,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
           ...(blockedRootIdsByTerminal.get(terminalIssueId) ?? []),
         ]).size;
         const facts = terminalFacts.get(terminalIssueId);
+        const cause = terminalBlockerCause(facts, now);
         const ownerLine = terminalBlockerOwnerLine(facts, options.userId);
         const taskLabel = blockedTaskCount === 1 ? "task" : "tasks";
         const dedupKey = `blocker:${terminalIssueId}`;
@@ -2464,7 +2465,11 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
           companyId,
           sourceKind: "blocker_attention",
           subject: issueSubject(prefix, candidate.terminalSummary),
-          whyNow: [terminalBlockerCause(facts, now), ownerLine, `Blocks ${blockedTaskCount} ${taskLabel}.`].filter(Boolean).join(" "),
+          whyNow: [
+            cause,
+            cause === TERMINAL_BLOCKER_UNASSIGNED_CAUSE && ownerLine === "Owner: none." ? null : ownerLine,
+            `Blocks ${blockedTaskCount} ${taskLabel}.`,
+          ].filter(Boolean).join(" "),
           decisionVerbs: decisionVerbs(
             { id: "unblock", label: "Unblock", description: facts?.unblockAction ?? "Repair or replace the stalled blocker path." },
             { id: "reassign", label: "Reassign", description: "Assign the stalled blocker to a live owner." },
