@@ -8,7 +8,7 @@ const item = {
 } as AttentionItem;
 const feed = (items: AttentionItem[]) => ({companyId:"a", items, nextCursor:null} as AttentionFeed);
 
-describe("Personal inbox across companies", () => {
+describe("Board inbox across companies", () => {
   it("never follows untrusted subject links", () => {
     expect(portfolioLink("A", item)).toBe("/A/issues/A-3");
   });
@@ -34,9 +34,8 @@ describe("Personal inbox across companies", () => {
   it("does not report a partial feed as complete", () => {
     expect(() => portfolioCards("a",{...feed([]),nextCursor:"more"})).toThrow();
   });
-  it("folds only evidence with a matching lead in the same feed at scale", () => {
-    const evidence = Array.from({length:500},(_,i) => ({...item,id:"e"+i,obligationLeadId:"1"}));
-    expect(portfolioCards("a",feed([item,...evidence]))).toEqual([item]);
-    expect(portfolioCards("a",feed(evidence))).toHaveLength(500);
+  it("uses the company inbox identity and keeps distinct subjects", () => {
+    const items = Array.from({length:500},(_,i) => ({...item,id:"e"+i,subject:{...item.subject,id:String(i)}}));
+    expect(portfolioCards("a",feed([...items,...items]))).toEqual(items);
   });
 });

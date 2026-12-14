@@ -1,12 +1,11 @@
 import type { AttentionFeed, AttentionItem } from "@paperclipai/shared";
-import { foldAttentionObligations } from "./attention-obligations";
 
 export function portfolioCards(companyId: string, feed: AttentionFeed) {
   if (feed.companyId !== companyId || feed.nextCursor || feed.items.some(item =>
     item.companyId !== companyId || item.subject.companyId !== companyId ||
     (item.relatedIssue && item.relatedIssue.companyId !== companyId)
   )) throw new Error("Incomplete or mismatched company feed");
-  return foldAttentionObligations(feed.items).cards;
+  return [...new Map(feed.items.map(item => [item.sourceKind + ":" + item.subject.id, item])).values()];
 }
 
 export function portfolioLink(prefix: string, item: AttentionItem) {

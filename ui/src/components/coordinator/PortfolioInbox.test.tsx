@@ -14,7 +14,7 @@ vi.mock("@/context/CompanyContext", () => ({useCompany: () => ({
 })}));
 vi.mock("@/hooks/useCoordinatorWorkspaceEnabled", () => ({useCoordinatorWorkspaceEnabled: () => ({userId:"owner"})}));
 
-it("shows only personal items, handles partial outage and isolates empty filters", async () => {
+it("uses the standard board feed, handles partial outage and isolates empty filters", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -31,7 +31,7 @@ it("shows only personal items, handles partial outage and isolates empty filters
     await act(async () => root.render(<QueryClientProvider client={client}><PortfolioInbox back={() => {}} /></QueryClientProvider>));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     expect(list.mock.calls.map(args => args[0])).toEqual(["One","Two","Three"]);
-    for (const args of list.mock.calls) expect(args[1]).toEqual({all:true,view:"mine"});
+    for (const args of list.mock.calls) expect(args[1]).toEqual({all:true});
     expect(container.querySelector("a")?.getAttribute("href")).toBe("/ONE/issues/ONE-1");
     expect(container.textContent).toContain("Two · Unavailable");
     expect(container.textContent).not.toContain("Blocks 0");

@@ -3,7 +3,7 @@ import { useQueries } from "@tanstack/react-query";
 import { attentionApi } from "@/api/attention";
 import { useCompany } from "@/context/CompanyContext";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
-import { coordinatorAttentionQueryKey, coordinatorCardTitle } from "@/lib/coordinator-attention";
+import { coordinatorAttentionQueryKey } from "@/lib/coordinator-attention";
 import { portfolioCards, portfolioLink } from "@/lib/portfolio-inbox";
 import { Button } from "@/components/ui/button";
 
@@ -16,34 +16,35 @@ export function PortfolioInbox({ back }: { back: () => void }) {
   const [filter, setFilter] = useState("");
   const active = companies.filter(company => company.status !== "archived");
   const results = useQueries({ queries: active.map(({ id }) => ({
-    queryKey: [...coordinatorAttentionQueryKey(id, userId, "mine"), "portfolio"],
-    queryFn: async () => portfolioCards(id, await attentionApi.list(id, { all: true, view: "mine" })),
+    queryKey: [...coordinatorAttentionQueryKey(id), userId, "portfolio"],
+    queryFn: async () => portfolioCards(id, await attentionApi.list(id, { all: true })),
     enabled: Boolean(userId) && !error,
     retry: false,
     gcTime: 0,
     refetchOnMount: "always" as const,
     refetchOnWindowFocus: "always" as const,
   })) });
-  const visible = results.filter((_, index) => !filter || active[index].id === filter);
+  const selected = active.some(c => c.id === filter) ? filter : "";
+  const visible = results.filter((_, index) => !selected || active[index].id === selected);
   const rows = active.flatMap((company, index) => {
     const query = results[index];
     if (!userId || error || !query.isSuccess || !query.isFetchedAfterMount) return [];
     return query.data.map(item => ({ company, item }));
-  }).filter(({company}) => !filter || company.id === filter)
+  }).filter(({company}) => !selected || company.id === selected)
     .sort((a,b) => Date.parse(b.item.activityAt) - Date.parse(a.item.activityAt));
 
   return <section className="space-y-5" aria-label="All companies">
     <Button variant="ghost" size="sm" onClick={back}>Back to company inbox</Button>
     <h1 className="text-2xl font-medium">All companies</h1>
-    <p className="text-sm text-muted-foreground">Your pending items, most recent activity first. Open the original to respond.</p>
+    <p className="text-sm text-muted-foreground">Company inbox items, most recent activity first. Open the original to respond.</p>
     {!userId || error ? <p role="alert">Company access unavailable.</p> : <>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" aria-pressed={!filter} onClick={() => setFilter("")}>All</Button>
+        <Button size="sm" variant="outline" aria-pressed={!selected} onClick={() => setFilter("")}>All</Button>
         {active.map((company,index) => {
           const q = results[index];
           const label = q.isError ? "Unavailable" : q.isSuccess && q.isFetchedAfterMount ? q.data.length : "Checking…";
-          return <Button key={company.id} size="sm" variant={filter === company.id ? "secondary" : "outline"}
-            aria-pressed={filter === company.id} onClick={() => {setFilter(company.id); setLimit(30);}}>
+          return <Button key={company.id} size="sm" variant={selected === company.id ? "secondary" : "outline"}
+            aria-pressed={selected === company.id} onClick={() => {setFilter(company.id); setLimit(30);}}>
             {company.name} · {label}
           </Button>;
         })}
@@ -53,7 +54,7 @@ export function PortfolioInbox({ back }: { back: () => void }) {
       {rows.length === 0 && visible.length > 0 && visible.every(q => q.isSuccess && q.isFetchedAfterMount) &&
         <p>No pending items in this view.</p>}
       <ul className="divide-y">{rows.slice(0,limit).map(({company,item}) => {
-        const title = (item.subject.title?.startsWith("Decide:") ? item.subject.title : coordinatorCardTitle(item) || item.whyNow).replace(/^Decide:\s*/i, "");
+        const title = (item.subject.title || item.whyNow || "Review item").replace(/^Decide:\s*/i, "");
         const reference = item.relatedIssue?.identifier ?? item.subject.identifier;
         const reason = /^Blocks \d+ tasks? and needs human attention\.?$/i.test(item.whyNow)
           ? "The task is blocked. Check who owns the next step before acting." : item.whyNow;
