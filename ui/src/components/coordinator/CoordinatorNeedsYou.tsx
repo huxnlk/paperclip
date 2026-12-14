@@ -1,3 +1,4 @@
+import { PortfolioInbox } from "./PortfolioInbox";
 import { InboxLimitCards, InboxProviderLimit } from "./InboxProviderLimit";
 import { InboxRunHistory } from "./InboxRunHistory";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
@@ -84,6 +85,22 @@ const EMPTY_VIEW_TEXT: Record<AttentionPersonalView, string> = {
 };
 
 export function CoordinatorNeedsYou() {
+  const { companies } = useCompany();
+  const [params, setParams] = useSearchParams();
+  const multiple = companies?.filter(c => c.status !== "archived").length > 1;
+  function toggle(open: boolean) {
+    setParams(current => {
+      const next = new URLSearchParams(current);
+      if (open) next.set("scope", "portfolio");
+      else next.delete("scope");
+      return next;
+    });
+  }
+  if (multiple && params.get("scope") === "portfolio") return <PortfolioInbox back={() => toggle(false)} />;
+  return <CompanyInbox openPortfolio={multiple ? () => toggle(true) : undefined} />;
+}
+
+function CompanyInbox({ openPortfolio }: { openPortfolio?: () => void }) {
   const { selectedCompanyId } = useCompany();
   const { userId } = useCoordinatorWorkspaceEnabled();
   const { setBreadcrumbs } = useBreadcrumbs();
@@ -471,6 +488,7 @@ export function CoordinatorNeedsYou() {
     <div data-canonical-toolbar="inbox" className="design-page-toolbar" role="toolbar" aria-label="Decisions controls">
       <ToolbarSearch query={query} onQueryChange={setQuery} label="Search decisions" placeholder="Search…" />
       <div className="design-toolbar-actions">
+        {openPortfolio && <Button variant="outline" size="sm" onClick={openPortfolio}>All companies</Button>}
         <InboxFilter label="Filter decisions by agent" heading="Agents" value={agentFilter} onChange={chooseAgent}
           defaultLabel={agentFilter ? undefined : "By agents"}
           options={[{ value: "", label: "All agents" }, ...(agentQuery.data ?? []).map(agent => ({ value: agent.id, label: agent.name }))]} />
