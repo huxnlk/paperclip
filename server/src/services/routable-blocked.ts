@@ -63,7 +63,7 @@ export async function deliverAgentUnblockNotification(input: {
   const owner = issue.unblockDescriptor.owner;
   if (owner === "board" || !("agentId" in owner)) return false;
 
-  await input.wakeup(owner.agentId, {
+  const queuedRun = await input.wakeup(owner.agentId, {
     source: "automation",
     triggerDetail: "system",
     reason: "issue_unblock_requested",
@@ -71,6 +71,9 @@ export async function deliverAgentUnblockNotification(input: {
     payload: { issueId: issue.id, action: issue.unblockDescriptor.action },
     contextSnapshot: { wakeReason: "issue_unblock_requested", issueId: issue.id, taskId: issue.id },
   });
+  // The queue can fulfil the call without admitting a run. Pending durable
+  // wakes are already visible to the blocker classifier while they are live.
+  if (!queuedRun) return false;
   await input.markNotified((input.now ?? (() => new Date()))());
   return true;
 }

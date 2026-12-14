@@ -23,7 +23,7 @@ function blockedIssue(input: {
 
 describe("routable blocked notifications", () => {
   it("wakes the named agent and records delivery on a prospective transition", async () => {
-    const wakeup = vi.fn(async () => undefined);
+    const wakeup = vi.fn(async () => ({ id: "queued-run" }));
     const markNotified = vi.fn(async () => undefined);
     const now = new Date("2026-07-23T18:30:00.000Z");
     const issue = blockedIssue();
@@ -36,6 +36,16 @@ describe("routable blocked notifications", () => {
       payload: { issueId: issue.id, action: "Review the finding" },
     }));
     expect(markNotified).toHaveBeenCalledWith(now);
+  });
+
+  it("does not record delivery when the queue skips the wake", async () => {
+    const wakeup = vi.fn(async () => null);
+    const markNotified = vi.fn(async () => undefined);
+
+    await expect(deliverAgentUnblockNotification({ issue: blockedIssue(), wakeup, markNotified }))
+      .resolves.toBe(false);
+    expect(wakeup).toHaveBeenCalledOnce();
+    expect(markNotified).not.toHaveBeenCalled();
   });
 
   it("leaves pre-existing blocked issues untouched", async () => {
@@ -52,7 +62,7 @@ describe("routable blocked notifications", () => {
   });
 
   it("deduplicates one transition and notifies again after a blocked flap", async () => {
-    const wakeup = vi.fn(async (_agentId: string, _options: unknown) => undefined);
+    const wakeup = vi.fn(async (_agentId: string, _options: unknown) => ({ id: "queued-run" }));
     const markNotified = vi.fn(async () => undefined);
     const firstTransition = new Date(ROUTABLE_BLOCKED_ROLLOUT_AT.getTime() + 1);
     const secondTransition = new Date(ROUTABLE_BLOCKED_ROLLOUT_AT.getTime() + 2);
