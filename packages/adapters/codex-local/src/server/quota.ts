@@ -206,18 +206,22 @@ class CodexQuotaAuthError extends Error {
 
 /**
  * Map a window duration in seconds to a human-readable label.
- * Falls back to the provided fallback string when seconds is null/undefined.
+ * Uses the fallback when the provider did not report a valid duration.
  */
 export function secondsToWindowLabel(
   seconds: number | null | undefined,
   fallback: string,
 ): string {
-  if (seconds == null) return fallback;
-  const hours = seconds / 3600;
-  if (hours < 6) return "5h";
-  if (hours <= 24) return "24h";
-  if (hours <= 168) return "7d";
-  return `${Math.round(hours / 24)}d`;
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return fallback;
+  if (seconds % 86_400 === 0) return `${seconds / 86_400}d`;
+  if (seconds % 3_600 === 0) return `${seconds / 3_600}h`;
+  if (seconds % 60 === 0) return `${seconds / 60}m`;
+  return `${seconds}s`;
+}
+
+function codexWindowLabel(seconds: number | null | undefined, unknownLabel: string): string {
+  if (seconds === 604_800) return "Weekly limit";
+  return `${secondsToWindowLabel(seconds, unknownLabel)} limit`;
 }
 
 /** fetch with an abort-based timeout so a hanging provider api doesn't block the response indefinitely */
@@ -306,7 +310,7 @@ export async function fetchCodexQuota(
   if (rateLimit?.primary_window != null) {
     const w = rateLimit.primary_window;
     windows.push({
-      label: "5h limit",
+      label: codexWindowLabel(w.limit_window_seconds, "Primary"),
       usedPercent: normalizeCodexUsedPercent(w.used_percent),
       resetsAt:
         typeof w.reset_at === "number"
@@ -319,7 +323,7 @@ export async function fetchCodexQuota(
   if (rateLimit?.secondary_window != null) {
     const w = rateLimit.secondary_window;
     windows.push({
-      label: "Weekly limit",
+      label: codexWindowLabel(w.limit_window_seconds, "Secondary"),
       usedPercent: normalizeCodexUsedPercent(w.used_percent),
       resetsAt:
         typeof w.reset_at === "number"
@@ -389,10 +393,17 @@ function unixSecondsToIso(value: number | null | undefined): string | null {
   return new Date(value * 1000).toISOString();
 }
 
-function buildCodexRpcWindow(label: string, window: CodexRpcWindow | null | undefined): QuotaWindow | null {
+function buildCodexRpcWindow(
+  prefix: string,
+  unknownLabel: string,
+  window: CodexRpcWindow | null | undefined,
+): QuotaWindow | null {
   if (!window) return null;
   return {
-    label,
+    label: `${prefix}${codexWindowLabel(
+      typeof window.windowDurationMins === "number" ? window.windowDurationMins * 60 : null,
+      unknownLabel,
+    )}`,
     usedPercent: normalizeCodexUsedPercent(window.usedPercent),
     resetsAt: unixSecondsToIso(window.resetsAt),
     valueLabel: null,
@@ -437,9 +448,9 @@ export function mapCodexRpcQuota(result: CodexRpcRateLimitsResult, account?: Cod
       limitId === "codex"
         ? ""
         : `${limit.limitName ?? limitId} · `;
-    const primary = buildCodexRpcWindow(`${prefix}5h limit`, limit.primary);
+    const primary = buildCodexRpcWindow(prefix, "Primary", limit.primary);
     if (primary) windows.push(primary);
-    const secondary = buildCodexRpcWindow(`${prefix}Weekly limit`, limit.secondary);
+    const secondary = buildCodexRpcWindow(prefix, "Secondary", limit.secondary);
     if (secondary) windows.push(secondary);
     if (limitId === "codex" && limit.credits && limit.credits.unlimited !== true) {
       windows.push({

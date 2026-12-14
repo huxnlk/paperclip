@@ -24,9 +24,7 @@ export function AccountQuotaPanels({
           </p>
           {(failed || !account.ok) && (
             <p className="text-sm text-muted-foreground">
-              {account.errorFamily === "credentials_unavailable"
-                ? "Connect or reconnect a subscription in AI connections to view its quota."
-                : quotaUnavailableMessage(account.windows.length > 0)}
+              {quotaUnavailableMessage(account.windows.length > 0, account.errorFamily)}
             </p>
           )}
           {account.windows.map((window, index) => window.usedPercent == null ? (
@@ -58,7 +56,7 @@ export function AccountQuotaPanels({
           ))}
           {account.capturedAt && (
             <p className="text-xs font-mono text-muted-foreground">
-              Last checked {formatDateTime(account.capturedAt)}
+              {failed || !account.ok ? "Last reported" : "Last checked"} {formatDateTime(account.capturedAt)}
             </p>
           )}
         </section>

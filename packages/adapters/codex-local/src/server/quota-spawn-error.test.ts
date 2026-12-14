@@ -17,7 +17,29 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-import { fetchCodexQuota, fetchCodexRpcQuota, getQuotaWindows } from "./quota.js";
+import { fetchCodexQuota, fetchCodexRpcQuota, getQuotaWindows, mapCodexRpcQuota } from "./quota.js";
+
+describe("Codex RPC window labels", () => {
+  it("recognizes a lone weekly window in the primary slot", () => {
+    const resetsAt = "2026-12-20T03:21:17.000Z";
+    const snapshot = mapCodexRpcQuota({
+      rateLimits: {
+        primary: { usedPercent: 13, windowDurationMins: 10_080, resetsAt: Date.parse(resetsAt) / 1000 },
+        secondary: null,
+      },
+    });
+    expect(snapshot.windows).toEqual([
+      expect.objectContaining({ label: "Weekly limit", usedPercent: 13, resetsAt }),
+    ]);
+  });
+
+  it("does not infer a duration from an unknown secondary window", () => {
+    const snapshot = mapCodexRpcQuota({ rateLimits: { secondary: { usedPercent: 0 } } });
+    expect(snapshot.windows).toEqual([
+      expect.objectContaining({ label: "Secondary limit", usedPercent: 0 }),
+    ]);
+  });
+});
 
 function createChildThatErrorsOnMicrotask(err: Error): ChildProcess {
   const child = new EventEmitter() as ChildProcess;
@@ -288,7 +310,7 @@ describe("CodexRpcClient spawn failures", () => {
     expect(result.errorFamily).toBeUndefined();
     expect(result.windows).toEqual([
       expect.objectContaining({
-        label: "5h limit",
+        label: "Primary limit",
         usedPercent: 0.5,
         resetsAt: "2024-03-22T12:38:31.000Z",
       }),
