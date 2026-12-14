@@ -3,7 +3,7 @@ import type { AttentionItem, AttentionFeed } from "@paperclipai/shared";
 import { portfolioCards, portfolioLink } from "./portfolio-inbox";
 
 const item = {
-  id: "1", companyId: "a", sourceKind: "blocker_attention",
+  id: "1", companyId: "a", sourceKind: "blocker_attention", dedupKey: "blocked-owner:task:transition",
   subject: { id: "task", identifier: "A-3", kind: "issue", companyId: "a", href: "https://example.org" }
 } as AttentionItem;
 const feed = (items: AttentionItem[]) => ({companyId:"a", items, nextCursor:null} as AttentionFeed);
@@ -34,8 +34,17 @@ describe("Board inbox across companies", () => {
   it("does not report a partial feed as complete", () => {
     expect(() => portfolioCards("a",{...feed([]),nextCursor:"more"})).toThrow();
   });
+  it("retains explicit requests alongside separate legacy decisions and inferred blockers", () => {
+    const duplicate = { ...item, id: "duplicate", dedupKey: "blocker:task" };
+    const blocked = { ...duplicate, id: "blocked", subject: { ...item.subject, id: "other", title: "Waiting on a dependency" } };
+    const legacy = { ...duplicate, id: "legacy", subject: { ...item.subject, id: "legacy", title: "Decide: Confirm scope" } };
+    const decision = { ...item, id: "decision", sourceKind: "decision" } as AttentionItem;
+    for (const inputs of [[duplicate, item, blocked, legacy, decision], [item, duplicate, blocked, legacy, decision]]) {
+      expect(portfolioCards("a", feed(inputs))).toEqual({ pending: [item, decision], needsClarification: [legacy], blocked: [blocked] });
+    }
+  });
   it("uses the company inbox identity and keeps distinct subjects", () => {
     const items = Array.from({length:500},(_,i) => ({...item,id:"e"+i,subject:{...item.subject,id:String(i)}}));
-    expect(portfolioCards("a",feed([...items,...items]))).toEqual(items);
+    expect(portfolioCards("a",feed([...items,...items]))).toEqual({ pending: items, needsClarification: [], blocked: [] });
   });
 });

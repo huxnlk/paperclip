@@ -21,11 +21,17 @@ it("uses the standard board feed, handles partial outage and isolates empty filt
   const client = new QueryClient();
   list.mockImplementation(async (companyId: string) => {
     if (companyId === "Two") throw new Error("Unavailable");
-    return { companyId, items: companyId === "Three" ? [] : [{
-      id:"i",companyId,sourceKind:"blocker_attention",createdAt:"2026-12-08",activityAt:"2026-12-14",
-      subject:{kind:"issue",companyId,identifier:"ONE-1",title:"Decide: Check photos?",href:"/ONE/issues/ONE-1"},
-      whyNow:"Blocks 0 tasks and needs human attention.",
-    }] };
+    const explicit = {
+      id:"i",companyId,sourceKind:"blocker_attention",dedupKey:"blocked-owner:i:transition",createdAt:"2026-12-08",activityAt:"2026-12-14",
+      subject:{id:"i",kind:"issue",companyId,identifier:"ONE-1",title:"Decide: Check photos?",href:"/ONE/issues/ONE-1"},
+      whyNow:"Check the photos",
+    };
+    const inferred = (id: string, title: string) => ({
+      ...explicit, id, dedupKey: `blocker:${id}`,
+      subject: { ...explicit.subject, id, title, identifier: `ONE-${id}`, href: `/ONE/issues/ONE-${id}` },
+      whyNow: "Needs human attention.",
+    });
+    return { companyId, items: companyId === "Three" ? [] : [explicit, inferred("2", "Waiting for delivery"), inferred("3", "Decide: Confirm scope")] };
   });
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><PortfolioInbox back={() => {}} /></QueryClientProvider>));
@@ -34,7 +40,14 @@ it("uses the standard board feed, handles partial outage and isolates empty filt
     for (const args of list.mock.calls) expect(args[1]).toEqual({all:true});
     expect(container.querySelector("a")?.getAttribute("href")).toBe("/ONE/issues/ONE-1");
     expect(container.textContent).toContain("Two · Unavailable");
-    expect(container.textContent).not.toContain("Blocks 0");
+    expect(container.textContent).toContain("One · 1 · 1 need clarification");
+    expect(container.textContent).toContain("Needs clarification (1)");
+    expect(container.querySelector('[aria-labelledby="portfolio-clarification-heading"] a')?.textContent).toContain("Confirm scope");
+    const blockedSection = container.querySelector("details")!;
+    expect(blockedSection.open).toBe(false);
+    expect(blockedSection.querySelector("summary")?.textContent).toBe("Blocked work (1)");
+    expect(blockedSection.querySelector("a")?.getAttribute("href")).toBe("/ONE/issues/ONE-2");
+    expect(container.textContent).not.toContain("Needs human attention.");
     const filter = Array.from(container.querySelectorAll("button")).find(b => b.textContent?.includes("Three"));
     await act(async () => filter!.click());
     expect(container.textContent).toContain("No pending items");

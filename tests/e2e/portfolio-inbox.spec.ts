@@ -15,10 +15,22 @@ for (const mobile of [false, true]) {
     const names = ["Portfolio Alpha", "Portfolio Bravo", "Portfolio Empty", "Portfolio Archived"].map(name => `${name} ${stamp}`);
     const [alpha, bravo, empty, archived] = await Promise.all(names.map(async name =>
       json(await request.post("/api/companies", { data: { name } }))));
-    const [alphaIssue, bravoIssue, archivedIssue] = await Promise.all([alpha, bravo, archived].map(async company =>
-      json(await request.post(`/api/companies/${company.id}/issues`, { data: {
-        title: `${company.name} blocked task`, status: "blocked",
-      } }))));
+    const addBlockedIssue = async (companyId: string, title: string, action?: string) => {
+      const issue = await json(await request.post(`/api/companies/${companyId}/issues`, { data: {
+        title, status: action ? "todo" : "blocked",
+      } }));
+      if (action) await json(await request.patch(`/api/issues/${issue.id}`, { data: {
+        status: "blocked", unblockDescriptor: { owner: "board", action },
+      } }));
+      return issue;
+    };
+    const [alphaIssue, bravoIssue, archivedIssue, ordinaryBlocker, legacyRequest] = await Promise.all([
+      addBlockedIssue(alpha.id, `${alpha.name} unblock review`, "Review Alpha fixture"),
+      addBlockedIssue(bravo.id, `${bravo.name} unblock review`, "Review Bravo fixture"),
+      addBlockedIssue(archived.id, `${archived.name} blocked task`),
+      addBlockedIssue(empty.id, `${empty.name} waiting for delivery`),
+      addBlockedIssue(empty.id, `Decide: ${empty.name} confirm scope`),
+    ]);
     await json(await request.patch(`/api/companies/${archived.id}`, { data: { status: "archived" } }));
     for (const company of [alpha, bravo]) {
       await json(await request.put(`/api/companies/${company.id}/workspace-preferences/me`, { data: {
@@ -51,7 +63,17 @@ for (const mobile of [false, true]) {
       expect(observed).not.toContain(feedPath(archived.id));
       await expect(portfolio.getByRole("link", {name:new RegExp(archivedIssue.title)})).toHaveCount(0);
       await expect(portfolio.getByText("No pending items in this view.")).toHaveCount(0);
-      await portfolio.getByRole("button", {name:`${empty.name} · 0`,exact:true}).click();
+      const announcement = page.getByRole("button", { name: "Dismiss announcement", exact: true });
+      if (await announcement.isVisible()) await announcement.click();
+      await portfolio.getByRole("button", {name:`${empty.name} · 0 · 1 need clarification`,exact:true}).click();
+      const clarification = portfolio.getByRole("region", {name:"Needs clarification (1)",exact:true});
+      await expect(clarification.getByRole("link")).toHaveAttribute("href", `/${empty.issuePrefix}/issues/${legacyRequest.identifier}`);
+      const blocked = portfolio.locator("details").filter({hasText:"Blocked work (1)"});
+      const blockedLink = blocked.locator("a").filter({hasText:ordinaryBlocker.title});
+      await expect(blockedLink).toBeHidden();
+      await blocked.locator("summary").click();
+      await expect(blockedLink).toBeVisible();
+      await expect(blockedLink).toHaveAttribute("href", `/${empty.issuePrefix}/issues/${ordinaryBlocker.identifier}`);
       await expect(portfolio.getByText("No pending items in this view.")).toBeVisible();
       await expect(alphaCard).toHaveCount(0);
       await portfolio.getByRole("button", {name:"All",exact:true}).click();
@@ -68,7 +90,6 @@ for (const mobile of [false, true]) {
       await portfolio.getByRole("button", {name:"Refresh",exact:true}).click();
       await expect(bravoCard).toBeVisible({timeout:30_000});
       await expect(bravoCard).toHaveAttribute("href", `/${bravo.issuePrefix}/issues/${bravoIssue.identifier}`);
-      const announcement = page.getByRole("button", { name: "Dismiss announcement", exact: true });
       if (await announcement.isVisible()) await announcement.click();
       const [original] = await Promise.all([page.waitForEvent("popup"), bravoCard.click()]);
       await expect(original).toHaveURL(new RegExp(`/${bravo.issuePrefix}/issues/${bravoIssue.identifier}$`));

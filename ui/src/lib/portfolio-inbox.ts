@@ -5,7 +5,24 @@ export function portfolioCards(companyId: string, feed: AttentionFeed) {
     item.companyId !== companyId || item.subject.companyId !== companyId ||
     (item.relatedIssue && item.relatedIssue.companyId !== companyId)
   )) throw new Error("Incomplete or mismatched company feed");
-  return [...new Map(feed.items.map(item => [item.sourceKind + ":" + item.subject.id, item])).values()];
+  const pending = new Map<string, AttentionItem>();
+  const blocked = new Map<string, AttentionItem>();
+  for (const item of feed.items) {
+    const key = `${item.sourceKind}:${item.subject.id}`;
+    if (item.sourceKind === "blocker_attention" && item.dedupKey?.startsWith("blocker:")) {
+      blocked.set(key, item);
+    } else {
+      pending.set(key, item);
+    }
+  }
+  // An explicit unblock request takes precedence over the inferred card for the same task.
+  for (const key of pending.keys()) blocked.delete(key);
+  const needsClarification: AttentionItem[] = [];
+  const blockedWork: AttentionItem[] = [];
+  for (const item of blocked.values()) {
+    (/^Decide:\s*/i.test(item.subject.title ?? "") ? needsClarification : blockedWork).push(item);
+  }
+  return { pending: [...pending.values()], needsClarification, blocked: blockedWork };
 }
 
 export function portfolioLink(prefix: string, item: AttentionItem) {
