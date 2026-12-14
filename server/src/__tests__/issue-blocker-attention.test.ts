@@ -21,6 +21,7 @@ import {
 } from "./helpers/embedded-postgres.js";
 import type { Issue } from "@paperclipai/shared";
 import { issueService } from "../services/issues.js";
+import { markAgentUnblockNotification } from "../services/routable-blocked.js";
 import { buildIssueGraphLivenessIncidentKey } from "../services/recovery/origins.js";
 
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
@@ -1269,6 +1270,64 @@ describeEmbeddedPostgres("issue blocker attention", () => {
       expect(issue?.blockerAttention).toMatchObject({ state: "covered", blockingTreeLive: true });
     });
 
+    it("keeps attention when a pending assignment wake targets the former assignee", async () => {
+      const { companyId, agentId, pausedAgentId } = await createCompany("PBL");
+      const issueId = await insertIssue({
+        companyId, identifier: "PBL-1", title: "Reassigned blocker", status: "blocked", assigneeAgentId: agentId,
+      });
+      await db.insert(agentWakeupRequests).values({
+        companyId, agentId, source: "assignment", status: "queued", payload: { issueId },
+      });
+      await svc.update(issueId, { assigneeAgentId: pausedAgentId });
+
+      const issue = (await svc.list(companyId, { status: "blocked" })).find((row) => row.id === issueId);
+      expect(issue?.blockerAttention).toMatchObject({ state: "needs_attention", terminalBlockerIssueId: issueId });
+    });
+
+    it("accepts a pending unblock wake only for the current descriptor", async () => {
+      const { companyId, agentId } = await createCompany("PBO");
+      const owner = { agentId };
+      const issueId = await insertIssue({
+        companyId, identifier: "PBO-1", title: "Changed unblock action", status: "blocked",
+        unblockDescriptor: { owner, action: "Wait for the original reply" },
+      });
+      await db.insert(agentWakeupRequests).values({
+        companyId, agentId, source: "automation", reason: "issue_unblock_requested", status: "queued",
+        payload: { issueId, action: "Wait for the original reply" },
+      });
+      const blockerState = async () => (await svc.list(companyId, { status: "blocked" }))
+        .find((row) => row.id === issueId)?.blockerAttention?.state;
+      expect(await blockerState()).toBe("covered");
+
+      await svc.update(issueId, { unblockDescriptor: { owner, action: "Ask for revised figures" } });
+      expect(await blockerState()).toBe("needs_attention");
+    });
+
+    it("rejects a notification callback for a changed action, owner, or blocked transition", async () => {
+      const { companyId, agentId, pausedAgentId } = await createCompany("PBW");
+      const original = { owner: { agentId }, action: "Wait for the original reply" };
+      const issueId = await insertIssue({
+        companyId, identifier: "PBW-1", title: "Revised descriptor", status: "blocked",
+        unblockDescriptor: original, ownerNotified: true,
+      });
+      const loadIssue = async () => (await db.select().from(issues).where(eq(issues.id, issueId)))[0]!;
+      const before = await loadIssue();
+      const revised = { ...original, action: "Ask for revised figures" };
+      await svc.update(issueId, { unblockDescriptor: revised });
+      expect((await loadIssue()).blockedOwnerNotifiedAt).toBeNull();
+      const at = new Date();
+      expect(await markAgentUnblockNotification(db, before, at)).toBe(false);
+      expect(await markAgentUnblockNotification(db, { ...before, unblockDescriptor: revised }, at)).toBe(true);
+
+      const beforeOwnerChange = await loadIssue();
+      await svc.update(issueId, { unblockDescriptor: { ...revised, owner: { agentId: pausedAgentId } } });
+      expect(await markAgentUnblockNotification(db, beforeOwnerChange, at)).toBe(false);
+      const beforeTransition = await loadIssue();
+      await db.update(issues).set({ blockedTransitionAt: new Date(at.getTime() + 1000) }).where(eq(issues.id, issueId));
+      expect(await markAgentUnblockNotification(db, beforeTransition, at)).toBe(false);
+      expect((await loadIssue()).blockedOwnerNotifiedAt).toBeNull();
+    });
+
     it("still needs attention with no owner, run, or waiting path", async () => {
       const { companyId, agentId } = await createCompany("PBD");
       const issueId = await insertIssue({
@@ -1330,11 +1389,12 @@ describeEmbeddedPostgres("issue blocker attention", () => {
         ownerNotified: true,
       });
 
-      await svc.update(issueId, { unblockDescriptor: { owner: { agentId }, action: "Resume after the new date." } });
-      const sameOwner = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]);
-      expect(sameOwner?.blockedOwnerNotifiedAt).not.toBeNull();
+      const action = "Resume when the outside reply arrives.";
+      await svc.update(issueId, { unblockDescriptor: { owner: { agentId }, action } });
+      const sameDescriptor = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]);
+      expect(sameDescriptor?.blockedOwnerNotifiedAt).not.toBeNull();
 
-      await svc.update(issueId, { unblockDescriptor: { owner: { agentId: pausedAgentId }, action: "Resume after the new date." } });
+      await svc.update(issueId, { unblockDescriptor: { owner: { agentId: pausedAgentId }, action } });
       const newOwner = await db.select().from(issues).where(eq(issues.id, issueId)).then((rows) => rows[0]);
       expect(newOwner?.blockedOwnerNotifiedAt).toBeNull();
     });

@@ -62,7 +62,7 @@ import { createdFromIssueCondition } from "./issue-creation-origin.js";
 import { loadRunBoundIssue } from "./issue-creation-source.js";
 import { executionProjectionsForRuns } from "./execution-projection.js";
 import type { ExecutionProjection } from "@paperclipai/shared";
-import type { IssueParentAdjustment, IssueUnblockDescriptor } from "@paperclipai/shared";
+import type { IssueParentAdjustment } from "@paperclipai/shared";
 import {
   confirmPlacement,
   planIssueParentChange,
@@ -3577,6 +3577,8 @@ type IssueBlockerAttentionQueryRow = IssueBlockerAttentionNode & {
 type IssueBlockerAttentionActivePathRow = {
   issueId: string | null;
   agentId: string;
+  reason: string | null;
+  action: string | null;
 };
 type IssueBlockerAttentionAgentRow = {
   id: string;
@@ -4210,7 +4212,7 @@ async function readIssueBlockerAttentionBatch(
     }
   }
 
-  const pendingWorkTargets: Array<{ issueId: string; agentId: string }> = [];
+  const pendingWorkTargets: Array<IssueBlockerAttentionActivePathRow & { issueId: string }> = [];
   for (const chunk of chunkList(nodeIds, ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE)) {
     const wakeRowsPromise: Promise<IssueBlockerAttentionActivePathRow[]> =
       dbOrTx
@@ -4219,6 +4221,8 @@ async function readIssueBlockerAttentionBatch(
             string | null
           >`${agentWakeupRequests.payload} ->> 'issueId'`,
           agentId: agentWakeupRequests.agentId,
+          reason: agentWakeupRequests.reason,
+          action: sql<string | null>`${agentWakeupRequests.payload} ->> 'action'`,
         })
         .from(agentWakeupRequests)
         .leftJoin(
@@ -4247,7 +4251,7 @@ async function readIssueBlockerAttentionBatch(
         );
     const wakeRows = await wakeRowsPromise;
     for (const row of wakeRows) {
-      if (row.issueId) pendingWorkTargets.push({ issueId: row.issueId, agentId: row.agentId });
+      if (row.issueId) pendingWorkTargets.push({ ...row, issueId: row.issueId });
     }
   }
 
@@ -4269,11 +4273,13 @@ async function readIssueBlockerAttentionBatch(
       .where(and(
         eq(heartbeatRuns.companyId, companyId),
         eq(heartbeatRuns.status, "queued"),
+        // Unblock requests are validated below against their actual owner and action.
+        sql`${heartbeatRuns.contextSnapshot}->>'wakeReason' is distinct from 'issue_unblock_requested'`,
         or(inArray(heartbeatRuns.issueId, chunk), inArray(runProvenanceIssueId, chunk)),
       ));
     for (const row of runRows) {
       for (const id of new Set([row.issueId, row.provenanceIssueId])) {
-        if (id && evidenceNodes.get(id)?.assigneeAgentId === row.agentId) pendingWorkTargets.push({ issueId: id, agentId: row.agentId });
+        if (id) pendingWorkTargets.push({ issueId: id, agentId: row.agentId, reason: null, action: null });
       }
     }
   }
@@ -4442,27 +4448,30 @@ async function readIssueBlockerAttentionBatch(
   // the board is not asked to act on work an agent has taken responsibility
   // for. Without delivery evidence the owner may never have been told, so the
   // issue keeps surfacing.
-  const agentUnblockOwnerByIssueId = new Map<string, string>();
+  const unblockPathByIssueId = new Map<string, { agentId: string; action: string; delivered: boolean }>();
   for (const chunk of chunkList(explicitWaitCandidateIds, ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE)) {
-    const descriptorRows: Array<{ id: string; unblockDescriptor: IssueUnblockDescriptor | null }> = await dbOrTx
-      .select({ id: issues.id, unblockDescriptor: issues.unblockDescriptor })
+    const descriptorRows = await dbOrTx
+      .select({ id: issues.id, unblockDescriptor: issues.unblockDescriptor, notifiedAt: issues.blockedOwnerNotifiedAt })
       .from(issues)
       .where(and(
         eq(issues.companyId, companyId),
         inArray(issues.id, chunk),
         eq(issues.status, "blocked"),
         isNotNull(issues.unblockDescriptor),
-        isNotNull(issues.blockedOwnerNotifiedAt),
       ));
     for (const row of descriptorRows) {
-      const owner = row.unblockDescriptor?.owner;
-      if (!owner || typeof owner !== "object" || !("agentId" in owner) || typeof owner.agentId !== "string") continue;
-      agentUnblockOwnerByIssueId.set(row.id, owner.agentId);
+      const descriptor = row.unblockDescriptor;
+      if (!descriptor || descriptor.owner === "board" || !("agentId" in descriptor.owner)) continue;
+      unblockPathByIssueId.set(row.id, {
+        agentId: descriptor.owner.agentId,
+        action: descriptor.action,
+        delivered: row.notifiedAt !== null,
+      });
     }
   }
 
   for (const { agentId } of pendingWorkTargets) agentIds.add(agentId);
-  for (const agentId of agentUnblockOwnerByIssueId.values()) agentIds.add(agentId);
+  for (const { agentId } of unblockPathByIssueId.values()) agentIds.add(agentId);
   const agentRows: IssueBlockerAttentionAgentRow[] = [];
   for (const chunk of chunkList([...agentIds], ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE)) {
     agentRows.push(...await dbOrTx.select({ id: agents.id, companyId: agents.companyId, status: agents.status, runtimeConfig: agents.runtimeConfig })
@@ -4474,11 +4483,20 @@ async function readIssueBlockerAttentionBatch(
     return agent?.companyId === companyId && BLOCKER_ATTENTION_INVOKABLE_AGENT_STATUSES.has(agent.status);
   };
   for (const target of pendingWorkTargets) {
-    if (agentCanRun(target.agentId)) activeIssueIds.add(target.issueId);
+    if (!agentCanRun(target.agentId)) continue;
+    if (target.reason === "issue_unblock_requested") {
+      const path = unblockPathByIssueId.get(target.issueId);
+      if (path?.agentId !== target.agentId || path.action !== target.action) continue;
+    } else if (evidenceNodes.get(target.issueId)?.assigneeAgentId !== target.agentId) {
+      continue;
+    }
+    activeIssueIds.add(target.issueId);
   }
-  for (const [issueId, ownerAgentId] of agentUnblockOwnerByIssueId) {
-    const owner = agentsById.get(ownerAgentId);
-    if (agentCanRun(ownerAgentId) && owner && isHeartbeatWakeOnDemandEnabled(owner)) explicitWaitingIssueIds.add(issueId);
+  for (const [issueId, path] of unblockPathByIssueId) {
+    const owner = agentsById.get(path.agentId);
+    if (path.delivered && agentCanRun(path.agentId) && owner && isHeartbeatWakeOnDemandEnabled(owner)) {
+      explicitWaitingIssueIds.add(issueId);
+    }
   }
 
 
@@ -11965,10 +11983,9 @@ export function issueService(db: Db) {
       } else if (
         existing.status === "blocked" &&
         issueData.unblockDescriptor !== undefined &&
-        !isDeepStrictEqual(issueData.unblockDescriptor?.owner ?? null, existing.unblockDescriptor?.owner ?? null)
+        !isDeepStrictEqual(issueData.unblockDescriptor, existing.unblockDescriptor)
       ) {
-        // The new owner was not woken for this blocked transition. Clear the
-        // delivery evidence so blocker attention keeps surfacing the issue.
+        // A receipt only applies to the exact owner and requested action.
         patch.blockedOwnerNotifiedAt = null;
       }
       if (issueData.requestDepth !== undefined) {
