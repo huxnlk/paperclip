@@ -49,7 +49,7 @@ export function PortfolioInbox({ back }: { back: () => void }) {
         })}
         <Button size="sm" variant="ghost" onClick={() => results.forEach(q => void q.refetch())}>Refresh</Button>
       </div>
-      {visible.some(q => q.isFetching) && <p role="status">Checking for updates…</p>}
+      {visible.some(q => q.isFetching) && <p role="status">Checking for updates...</p>}
       {rows.length === 0 && visible.length > 0 && visible.every(q => q.isSuccess && q.isFetchedAfterMount) &&
         <p>No pending items in this view.</p>}
       <ul className="divide-y">{rows.slice(0,limit).map(({company,item}) => {
