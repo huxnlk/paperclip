@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyIssueExecutionPolicyTransition, normalizeIssueExecutionPolicy, parseIssueExecutionState, stripMonitorFromExecutionPolicy } from "../services/issue-execution-policy.ts";
+import { applyIssueExecutionPolicyTransition, applyIssueMonitorPolicyTransition, normalizeIssueExecutionPolicy, parseIssueExecutionState, stripMonitorFromExecutionPolicy } from "../services/issue-execution-policy.ts";
 import type { IssueExecutionPolicy, IssueExecutionState } from "@paperclipai/shared";
 import { buildExecutionPolicy } from "../../../ui/src/lib/issue-execution-policy.ts";
 
@@ -1867,6 +1867,28 @@ describe("issue execution policy transitions", () => {
   });
 
   describe("monitor policy", () => {
+    it("rejects a new waiting-chat monitor through the monitor-only transition but permits clearing", () => {
+      const policy = normalizeIssueExecutionPolicy({ monitor: { nextCheckAt: "2099-01-01T00:00:00.000Z" } })!;
+      const waitingChat = {
+        status: "in_review",
+        assigneeAgentId: coderAgentId,
+        conversationAgentId: coderAgentId,
+        conversationUserId: boardUserId,
+        conversationState: "waiting",
+      };
+      const transition = {
+        issue: waitingChat,
+        policy,
+        requestedAssigneePatch: {},
+        actor: { agentId: coderAgentId },
+        monitorExplicitlyUpdated: true,
+      };
+
+      expect(() => applyIssueMonitorPolicyTransition(transition)).toThrow("Schedule the follow-up on an agent-assigned task");
+      expect(applyIssueMonitorPolicyTransition({ ...transition, policy: null, previousPolicy: policy }).patch)
+        .toMatchObject({ monitorNextCheckAt: null, monitorWakeRequestedAt: null });
+    });
+
     it("schedules a one-shot monitor on an active agent-owned issue", () => {
       const policy = normalizeIssueExecutionPolicy({
         stages: [],

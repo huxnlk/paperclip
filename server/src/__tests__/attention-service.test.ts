@@ -2489,6 +2489,11 @@ describeEmbeddedPostgres("attention service", () => {
       .get(`/api/companies/${companyId}/attention?includeDismissed=true&all=true`)
       .expect(200);
     expect(completeFeed.body.nextCursor).toBeNull();
+    const { companyId: inaccessibleCompanyId } = await seedCompany("ATX");
+    const sessionApp = app({ ...board, source: "session" });
+    await request(sessionApp).get(`/api/companies/${companyId}/attention?all=true`).expect(200);
+    const forbiddenFeed = await request(sessionApp).get(`/api/companies/${inaccessibleCompanyId}/attention?all=true`).expect(403);
+    expect(forbiddenFeed.body).not.toHaveProperty("items");
     const summary = await request(app(board)).get(`/api/companies/${companyId}/attention/summary`).expect(200);
     expect(summary.body).not.toHaveProperty("items");
     expect(summary.body.totalCount).toBe(completeFeed.body.totalCount);

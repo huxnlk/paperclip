@@ -12,13 +12,14 @@ import type {
 } from "@paperclipai/shared";
 import { issueExecutionPolicySchema, issueExecutionStateSchema } from "@paperclipai/shared";
 import { unprocessable } from "../errors.js";
+import { isWaitingConversation, type ConversationIdentity } from "./agent-conversations.js";
 
 type AssigneeLike = {
   assigneeAgentId?: string | null;
   assigneeUserId?: string | null;
 };
 
-type IssueLike = AssigneeLike & {
+type IssueLike = AssigneeLike & ConversationIdentity & {
   status: string;
   responsibleUserId?: string | null;
   createdByUserId?: string | null;
@@ -1073,6 +1074,12 @@ function applyMonitorTransition(input: TransitionInput, stagePatch: Record<strin
     typeof stagePatch.status === "string"
       ? (stagePatch.status as string)
       : input.requestedStatus ?? input.issue.status;
+  if (input.monitorExplicitlyUpdated && input.policy?.monitor &&
+      (isWaitingConversation(input.issue) || isWaitingConversation({ ...input.issue, status: nextStatus }))) {
+    throw unprocessable("Waiting chats cannot schedule monitors. Schedule the follow-up on an agent-assigned task instead.", {
+      code: "waiting_chat_monitor_unsupported",
+    });
+  }
   const { assigneeAgentId, assigneeUserId } = nextAssigneeIds({
     issue: input.issue,
     requestedAssigneePatch: input.requestedAssigneePatch,

@@ -778,6 +778,36 @@ describe("issue execution policy routes", () => {
     );
   });
 
+  it("rejects scheduling a monitor on a waiting chat before writing to the task", async () => {
+    const issueId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const agentId = "33333333-3333-4333-8333-333333333333";
+    mockIssueService.getById.mockResolvedValue({
+      id: issueId,
+      companyId: "company-1",
+      status: "in_review",
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+      createdByUserId: "local-board",
+      conversationAgentId: agentId,
+      conversationUserId: "local-board",
+      conversationState: "waiting",
+      executionPolicy: null,
+      executionState: null,
+    });
+
+    const response = await request(await createApp())
+      .patch(`/api/issues/${issueId}`)
+      .send({ executionPolicy: { monitor: { nextCheckAt: "2099-12-01T12:00:00.000Z" } } });
+
+    expect(response.status).toBe(422);
+    expect(response.body).toMatchObject({
+      error: "Waiting chats cannot schedule monitors. Schedule the follow-up on an agent-assigned task instead.",
+      details: { code: "waiting_chat_monitor_unsupported" },
+    });
+    expect(mockIssueService.update).not.toHaveBeenCalled();
+    expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
+  });
+
   it("allows an agent-authored in_review transition with a scheduled monitor", async () => {
     const issue = {
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
