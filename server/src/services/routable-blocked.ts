@@ -1,3 +1,5 @@
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { issues, type Db } from "@paperclipai/db";
 import type { IssueUnblockDescriptor } from "@paperclipai/shared";
 
 export const ROUTABLE_BLOCKED_ROLLOUT_AT = new Date("2026-07-23T18:13:03.000Z");
@@ -18,6 +20,26 @@ type ProspectiveBlockedIssue = RoutableBlockedIssue & {
 export function isProspectiveBlockedTransition(issue: RoutableBlockedIssue): issue is ProspectiveBlockedIssue {
   return issue.status === "blocked" &&
     Boolean(issue.blockedTransitionAt && issue.blockedTransitionAt >= ROUTABLE_BLOCKED_ROLLOUT_AT);
+}
+
+export async function markAgentUnblockNotification(
+  db: Db,
+  issue: RoutableBlockedIssue & { companyId: string },
+  notifiedAt: Date,
+) {
+  if (!isProspectiveBlockedTransition(issue) || !issue.unblockDescriptor) return false;
+  const [updated] = await db.update(issues)
+    .set({ blockedOwnerNotifiedAt: notifiedAt })
+    .where(and(
+      eq(issues.id, issue.id),
+      eq(issues.companyId, issue.companyId),
+      eq(issues.status, "blocked"),
+      eq(issues.blockedTransitionAt, issue.blockedTransitionAt),
+      sql`${issues.unblockDescriptor} = ${JSON.stringify(issue.unblockDescriptor)}::jsonb`,
+      isNull(issues.blockedOwnerNotifiedAt),
+    ))
+    .returning({ id: issues.id });
+  return Boolean(updated);
 }
 
 export async function deliverAgentUnblockNotification(input: {
@@ -41,7 +63,7 @@ export async function deliverAgentUnblockNotification(input: {
   const owner = issue.unblockDescriptor.owner;
   if (owner === "board" || !("agentId" in owner)) return false;
 
-  await input.wakeup(owner.agentId, {
+  const queuedRun = await input.wakeup(owner.agentId, {
     source: "automation",
     triggerDetail: "system",
     reason: "issue_unblock_requested",
@@ -49,6 +71,9 @@ export async function deliverAgentUnblockNotification(input: {
     payload: { issueId: issue.id, action: issue.unblockDescriptor.action },
     contextSnapshot: { wakeReason: "issue_unblock_requested", issueId: issue.id, taskId: issue.id },
   });
+  // The queue can fulfil the call without admitting a run. Pending durable
+  // wakes are already visible to the blocker classifier while they are live.
+  if (!queuedRun) return false;
   await input.markNotified((input.now ?? (() => new Date()))());
   return true;
 }
